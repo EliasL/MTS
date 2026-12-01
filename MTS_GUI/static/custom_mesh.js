@@ -168,13 +168,11 @@ class CustomMeshEditor {
     if (periodic) {
       const corners = [0, cols, rows * stride + cols, rows * stride].map(key => 3 * pointByIndex.get(key));
       const [origin, right] = corners;
-      const rightImage = position => {
-        const dx = position[right] - position[origin];
-        const dy = position[right + 1] - position[origin + 1];
-        return corners.map(i => [position[i] + dx, position[i + 1] + dy]);
-      };
-      image = rightImage(current);
-      loadedImage = rightImage(loaded);
+      // Overlay the right periodic image using its unloaded period as a common offset.
+      const dx = (loaded[right] - loaded[origin]) - (current[right] - current[origin]);
+      const dy = (loaded[right + 1] - loaded[origin + 1]) - (current[right + 1] - current[origin + 1]);
+      image = corners.map(i => [current[i], current[i + 1]]);
+      loadedImage = corners.map(i => [loaded[i] + dx, loaded[i + 1] + dy]);
       imageMoved = image.some(([x, y], i) => Math.hypot(loadedImage[i][0] - x, loadedImage[i][1] - y) > 1e-10);
     }
     return {points, original, lattice, current, loaded, fixed, count, rows, cols, boundary,

@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import traceback
+from uuid import uuid4
 
 from . import simulation_setup
 
@@ -22,7 +23,7 @@ def site_label(name):
     return str(name).upper()
 
 
-def refresh_message(name, receipt):
+def refresh_message(name, receipt, button=None):
     workload = receipt.get("workload", {})
     count = workload.get("simulations")
     sized = workload.get("sized_simulations", 0)
@@ -37,14 +38,21 @@ def refresh_message(name, receipt):
                    f"inventory of {count:,} {'simulation' if count == 1 else 'simulations'}")
         detail = f"Updating {subject} ({volume})."
     else:
-        detail = ("Inventory update in progress." if receipt.get("same_scope", True) else
-                  "An inventory update for another selection is in progress.")
+        same_scan = receipt.get("same_scope", True) and receipt.get("same_mode", True)
+        detail = ("Inventory update in progress." if same_scan else "Another inventory scan is in progress.")
         phase, checked, total = receipt["phase"], receipt.get("checked"), receipt.get("total")
         if total:
             phase += f" ({checked:,} of {total:,}, {checked * 100 // total}%)"
         detail += f" {phase}."
-    minutes = max(1, math.ceil(receipt.get("remaining_seconds", 0) / 60))
-    return f"{label}: {detail} Click Refresh again in roughly {minutes} {'minute' if minutes == 1 else 'minutes'}."
+    if button is None:
+        return f"{label}: {detail}"
+    seconds = receipt.get("remaining_seconds", 0)
+    if seconds < 60:
+        wait = f"{max(5, math.ceil(seconds / 5) * 5)} seconds"
+    else:
+        minutes = math.ceil(seconds / 60)
+        wait = f"{minutes} {'minute' if minutes == 1 else 'minutes'}"
+    return f"{label}: {detail} Click {button} again in roughly {wait}."
 
 
 class Monitor:
@@ -57,6 +65,7 @@ class Monitor:
         self.campaign_receipts = None
         self.local_files = {}
         self.inventory_failures = {}
+        self.pending_full_refreshes = {}
 
     def inventory_cache(self, site_name, *, rows=None, site=None, config_hashes=None,
                         revision=None, updated_at=None):
@@ -414,7 +423,7 @@ class Monitor:
             names = [site] if "site" in selection else [name for name, profile in profiles.items() if not profile.ssh]
             for name in names:
                 profile = profiles[name]
-                rows = call(profile, "inventory", timeout=60, include_archived=True)
+                rows = call(profile, "inventory", timeout=60, include_archived=True, fast_refresh=True)
                 self.inventory_cache(name, rows=rows, site=profile)
             return self.inventory_overview(**selection)
         except ExpectedError:
@@ -644,39 +653,52 @@ class Monitor:
             self.workspace.log(f"Archived campaign settings: {source} → {destination}")
         return True
 
-    def request_site_inventory(self, name, profile, *, config_hashes, hard_refresh):
+    def request_site_inventory(self, name, profile, *, config_hashes, hard_refresh, request_id):
         from MTS_Management.errors import ExpectedError
 
-        options = {"hard_refresh": True} if hard_refresh else {}
+        options = {"hard_refresh": True} if hard_refresh else {"fast_refresh": True}
+        button = "Full refresh" if hard_refresh else "Fast refresh"
         if config_hashes is not None:
             options["config_hashes"] = config_hashes
         if profile.ssh:
-            local = self.inventory_cache(name, site=profile, config_hashes=config_hashes)
-            failure_key = (name, tuple(config_hashes) if config_hashes is not None else None)
-            options.update(known_revision=local["revision"], minimum_scan_start=local["latest_at"],
-                           known_failure=self.inventory_failures.get(failure_key))
-        for attempt in range(1, 4):
+            if hard_refresh:
+                local = self.inventory_cache(name, site=profile, config_hashes=config_hashes)
+                failure_key = (name, tuple(config_hashes) if config_hashes is not None else None)
+                options.update(known_revision=local["revision"], minimum_scan_start=local["latest_at"],
+                               known_failure=self.inventory_failures.get(failure_key))
+            else:
+                options.update(wait_seconds=45, request_id=request_id)
+                self.workspace.log(f"{site_label(name)}: Refreshing inventory.")
+        failures = 0
+        while True:
             self.workspace.check_cancelled()
             try:
                 if not profile.ssh:
                     return {"state": "ready", "snapshot": {"rows": self.read_inventory(name, profile, **options)}}
                 receipt = self.workspace.manager_call(name, "inventory_refresh", site=profile, timeout=60, **options)
                 if receipt["state"] == "failed":
-                    self.inventory_failures[failure_key] = receipt["revision"]
-                    raise ExpectedError(f"{site_label(name)}: {receipt['error']} Click Refresh to retry.")
-                return receipt
+                    if hard_refresh:
+                        self.inventory_failures[failure_key] = receipt["revision"]
+                    raise ExpectedError(f"{site_label(name)}: {receipt['error']} Click {button} to retry.")
+                if hard_refresh or receipt["state"] not in {"started", "running"}:
+                    return receipt
+                failures = 0
+                self.workspace.log(refresh_message(name, receipt), progress=("inventory-wait", name))
             except (subprocess.TimeoutExpired, TimeoutError, ConnectionError) as error:
                 self.workspace.check_cancelled()
-                if attempt == 3:
+                failures += 1
+                if failures == 3:
                     raise ExpectedError(f"Could not reach the inventory service on {site_label(name)}. "
-                                        "Check the SSH connection, then click Refresh.") from error
-                self.workspace.log(f"{site_label(name)}: {error}; retrying request ({attempt + 1}/3).",
+                                        f"Check the SSH connection, then click {button}.") from error
+                self.workspace.log(f"{site_label(name)}: {error}; retrying request ({failures + 1}/3).",
                                    progress=("inventory-retry", name))
             except RuntimeError as error:
-                if "Unknown remote operation: inventory_refresh" not in str(error):
+                if not any(message in str(error) for message in (
+                        "Unknown remote operation: inventory_refresh", "unexpected keyword argument 'fast_refresh'",
+                        "unexpected keyword argument 'wait_seconds'", "unexpected keyword argument 'request_id'")):
                     raise
                 raise ExpectedError(f"Update the manager on {site_label(name)} using Deploy in SSH connections, "
-                                    "then click Refresh.") from error
+                                    f"then click {button}.") from error
 
     def refresh_inventory(self, action, data):
         from MTS_Management.cluster import load_sites
@@ -685,19 +707,36 @@ class Monitor:
         self.workspace.check_cancelled()
         profiles = load_sites(self.root / "MTSManager/sites.toml")
         campaign = data.get("campaign")
-        selection = {"campaign": campaign} if campaign is not None else {"site": data.get("site", "local")}
-        overview = self.inventory_overview(**selection) if data.get("site") != "*" else None
-        names = (list(profiles) if data.get("site") == "*" else
-                 [s["site"] for s in overview["sources"]])
+        site = data.get("site", "local")
+        config_hashes = None
+        if campaign is not None:
+            config_hashes = self.inventory_overview(campaign=campaign)["config_hashes"]
+            if not config_hashes:
+                raise ValueError("No configuration identities are recorded for this campaign. Register its simulations.json first.")
+            names = list(profiles)
+        elif site == "*":
+            names = list(profiles)
+        else:
+            if site not in profiles:
+                raise ExpectedError("The selected server is unavailable. Select a server again.")
+            host = profiles[site].ssh
+            names = [name for name, profile in profiles.items() if name == site or host and profile.ssh == host]
         if not names:
             raise ValueError("No enabled site profiles are available for inventory refresh.")
-        config_hashes = overview["config_hashes"] if campaign is not None else None
-        if campaign is not None and not config_hashes:
-            raise ValueError("No configuration identities are recorded for this campaign. Register its simulations.json first.")
         errors, updated, messages = {}, [], {}
+        hard_refresh = action == "hard_refresh"
+        request_id = None if hard_refresh else uuid4().hex
+        if hard_refresh:
+            scope = (campaign, site if campaign is None else None, tuple(config_hashes or ()))
+            pending = self.pending_full_refreshes.setdefault(scope, set())
+            pending.intersection_update(names)
+            if pending:
+                names = [name for name in names if name in pending]
+            else:
+                pending.update(names)
         with ThreadPoolExecutor(max_workers=min(4, len(names))) as pool:
             requests = {pool.submit(self.request_site_inventory, name, profiles[name],
-                                    config_hashes=config_hashes, hard_refresh=action == "hard_refresh"): name
+                                    config_hashes=config_hashes, hard_refresh=hard_refresh, request_id=request_id): name
                         for name in names}
             for request in as_completed(requests):
                 name = requests[request]
@@ -705,7 +744,7 @@ class Monitor:
                     self.workspace.check_cancelled()
                     receipt = request.result()
                     if receipt["state"] in {"started", "running"}:
-                        messages[name] = refresh_message(name, receipt)
+                        messages[name] = refresh_message(name, receipt, "Full refresh")
                         self.workspace.log(messages[name])
                         continue
                     if receipt["state"] != "ready":
@@ -714,6 +753,10 @@ class Monitor:
                     self.inventory_cache(name, rows=snapshot["rows"], site=profiles[name],
                                          config_hashes=config_hashes, updated_at=snapshot.get("updated_at"),
                                          revision=snapshot.get("revision"))
+                    if hard_refresh:
+                        pending.remove(name)
+                        if not pending:
+                            del self.pending_full_refreshes[scope]
                     updated.append(name)
                     with self.workspace.lock:
                         self.workspace.task["inventory_revision"] = len(updated)

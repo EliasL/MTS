@@ -645,13 +645,14 @@ totalLoad = 3
                     workspace.operation("inventory", {"site": "first"})
             with patch("MTS_Management.cluster.call", return_value={"state": "started",
                        "workload": {"simulations": 2001}, "remaining_seconds": 110}):
-                result = workspace.operation("inventory", {"site": "first"})
+                result = workspace.operation("hard_refresh", {"site": "first"})
                 self.assertIn("2 minutes", result["inventory_messages"][0])
                 self.assertFalse(result["inventory_updated"])
             self.assertEqual(workspace.monitor.inventory_cache("first"), snapshot)
             refreshed = [rows[0] | {"status": {"state": "finished"}}]
             with patch("MTS_Management.cluster.call", side_effect=[
                     subprocess.TimeoutExpired("ssh", 60), ConnectionError("disconnected"),
+                    {"state": "running", "phase": "Checking simulations"},
                     {"state": "ready", "snapshot": {"rows": refreshed, "updated_at": 200, "revision": "second"}}]):
                 workspace.operation("inventory", {"site": "first"})
             self.assertEqual(workspace.monitor.inventory_cache("first")["rows"], refreshed)
@@ -751,6 +752,20 @@ totalLoad = 3
             self.assertEqual(workspace.monitor.inventory_cache("second"), original)
             workspace.monitor.inventory_cache("first", rows=[], config_hashes=[c.config_hash for c in configs])
             self.assertEqual(Workspace().monitor.inventory_cache("first")["rows"], [unrelated])
+
+            def start_full(site, *args, **kwargs):
+                if site.name == "second":
+                    return {"state": "started"}
+                return campaign_snapshot(site)
+
+            workspace = Workspace()
+            with patch("MTS_Management.cluster.call", side_effect=start_full):
+                result = workspace.operation("hard_refresh", {"campaign": "Shared"})
+            self.assertEqual(result["updated_sites"], ["first"])
+            with patch("MTS_Management.cluster.call", side_effect=campaign_snapshot) as remote:
+                result = workspace.operation("hard_refresh", {"campaign": "Shared"})
+            self.assertEqual(result["updated_sites"], ["second"])
+            remote.assert_called_once()
 
     def test_monitoring_keeps_recorded_campaign_identity_when_runtime_schema_changes(self):
         from MTS_Management.campaign import campaign_entries

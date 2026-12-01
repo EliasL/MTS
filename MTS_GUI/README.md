@@ -53,13 +53,13 @@ with identical settings.
 
 ## Monitor and retrieve results
 
-**Monitor data** shows cached records by site or campaign. For a remote site,
-**Refresh** retrieves a newer completed inventory or requests a scan and
-reports an estimated wait. Click **Refresh** again to check progress or
-retrieve the result. **Last update** shows when the displayed inventory was
-generated. **Hard reset inventory** rereads finished simulations and rebuilds
-the full run index. Scheduler state and scientific completion are displayed from
-separate records.
+**Monitor data** shows cached records by site or campaign. **Fast refresh**
+waits for updated records for active and new runs and reuses completed records.
+**Full refresh** verifies all runs in the selection and detects missing folders.
+For a remote site, click **Full refresh** again to check scan progress or
+retrieve the result.
+**Last update** shows when the displayed inventory was generated. Scheduler
+state and scientific completion are displayed from separate records.
 
 **Runtime** and **ETR** show the last recorded simulation runtime and estimated
 time remaining. Click a column heading to sort within the displayed groups.

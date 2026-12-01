@@ -351,17 +351,20 @@ class Workspace:
             result.append(entry)
         return result
 
-    def check_connections(self, host=None):
+    def check_connections(self, host=None, *, ssh_for=None):
         from . import ssh_connections as ssh
-        result = ssh.check_connections(ROOT / "MTSManager/sites.toml", self.log, self.ssh_proposals, host=host)
+        result = ssh.check_connections(ROOT / "MTSManager/sites.toml", self.log, self.ssh_proposals,
+                                       host=host, ssh_for=ssh_for)
         checked = {row["host"] for row in result["connections"]}
         self.ssh_results = [row for row in self.ssh_results if row["host"] not in checked] + result["connections"]
         return result
 
     def update_servers(self, host=None):
+        from MTS_Management.cluster import shared_ssh
         from MTS_Management.deployments import update_managers
-        result = update_managers(ROOT / "MTSManager/sites.toml", host=host, log=self.log)
-        self.check_connections(host)
+        with shared_ssh() as ssh_for:
+            result = update_managers(ROOT / "MTSManager/sites.toml", host=host, log=self.log, ssh_for=ssh_for)
+            self.check_connections(host, ssh_for=ssh_for)
         return result
 
     def operation(self, action, data):
@@ -785,6 +788,7 @@ class Handler(BaseHTTPRequestHandler):
                             "ssh_check", "ssh_add", "ssh_toggle", "ssh_accept", "ssh_install", "ssh_scan", "ssh_configure", "ssh_profile", "ssh_inspect", "ssh_deploy",
                             "ssh_build", "build_servers"}:
                 title = {"plot_monitor": "Prepare plot data", "plot_csv_refresh": "Refresh campaign CSVs",
+                         "inventory": "Fast refresh", "hard_refresh": "Full refresh",
                          "archive_monitor": "Archive", "archive_campaign": "Archive campaign settings",
                          "restore_archive": "Restore", "continuation_plan": "Load further",
                          "run": "Start simulation", "remove_missing": "Remove all missing",

@@ -10,8 +10,9 @@ import shlex
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 
-from MTS_Management.cluster import Site, load_sites, shell_path
+from MTS_Management.cluster import Site, load_sites, shared_ssh, shell_path
 from MTS_Management.deployments import SSH, deployment_expectation, check_deployment
 from MTS_Management.files import locked, read_json, write_json
 
@@ -125,7 +126,7 @@ def accept_key(host, proposal):
     return {"host": host, "fingerprint": current["fingerprint"], "accepted": True}
 
 
-def check_connections(site_file, log, proposals, *, host=None):
+def check_connections(site_file, log, proposals, *, host=None, ssh_for=None):
     profiles = load_sites(site_file, include_disabled=True)
     entries = connections(site_file)
     if host is not None and host not in {r["host"] for r in entries}:
@@ -138,6 +139,7 @@ def check_connections(site_file, log, proposals, *, host=None):
         host = row["host"]
         if row["disabled"] and host_filter is None:
             return row | {"status": "Disabled", "detail": ""}
+        ssh = connect(host)
         log(f"Checking SSH access: {host}")
         try:
             active = [profiles[name] for name in row["profiles"]
@@ -145,7 +147,7 @@ def check_connections(site_file, log, proposals, *, host=None):
             directories = sorted({site.directory for site in active})
             command = "; ".join(f"test -d {shell_path(directory)} || printf '%s\\n' " +
                                 shlex.quote("Missing working directory: " + directory) for directory in directories) or "true"
-            result = subprocess.run([*SSH, host, command], capture_output=True, text=True, timeout=15)
+            result = subprocess.run([*ssh, host, command], capture_output=True, text=True, timeout=15)
             detail = result.stderr.strip()
             status, suggestion = "Connected", ""
             missing = [line for line in result.stdout.splitlines() if line.startswith("Missing working directory: ")]
@@ -172,6 +174,8 @@ def check_connections(site_file, log, proposals, *, host=None):
                                "user": settings["user"], "port": int(settings["port"])}
                 elif "Permission denied" in detail:
                     suggestion = "Install an SSH public key using the account password."
+                elif "connection reset" in detail.lower():
+                    suggestion = "Check the connection again. If resets recur, report the time and SSH diagnostic to the server administrator."
                 else:
                     suggestion = "Verify the server address, network access and SSH account settings."
             if status == "Connected" and not missing:
@@ -180,7 +184,7 @@ def check_connections(site_file, log, proposals, *, host=None):
                                "repair": repair, "fingerprint": proposals.get(host, {}).get("fingerprint")}
             if status == "Connected" and active:
                 try:
-                    checked["deployment"] = check_deployment(active, expected)
+                    checked["deployment"] = check_deployment(active, expected, ssh=ssh)
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else str(error)
                     checked["deployment"] = {"state": "unknown", "detail": detail}
@@ -191,7 +195,8 @@ def check_connections(site_file, log, proposals, *, host=None):
             log(f"{host}: {error}")
             return row | {"status": "Failed", "detail": str(error)}
     host_filter = host
-    with ThreadPoolExecutor(max_workers=max(1, min(8, len(selected)))) as pool:
+    with (shared_ssh() if ssh_for is None else nullcontext(ssh_for)) as connect, \
+            ThreadPoolExecutor(max_workers=max(1, min(8, len(selected)))) as pool:
         rows = list(pool.map(check, selected))
     return {"connections": rows, "errors": {r["host"]: r["detail"] for r in rows if r["status"] not in {"Connected", "Disabled"}}}
 

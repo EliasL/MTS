@@ -96,8 +96,8 @@
 <label class="field check"><input id="run-log-minimization" type="checkbox"> Log during minimization</label>
 <div class="field"><label for="run-minimizer">Minimizer</label><select id="run-minimizer"><option value="LBFGS">L-BFGS</option><option value="CG">Conjugate gradient</option><option value="FIRE">FIRE</option></select></div>
 <div class="field fresh-run-only"><label for="run-energy-function">Energy density function</label><select id="run-energy-function"><option value="contiSquare">contiSquare</option><option value="contiTriangular">contiTriangular</option><option value="triangularCubic">triangularCubic</option><option value="conti2Phase">Conti2Phase (experimental)</option></select></div>
-<div class="field fresh-run-only"><label for="run-conti-beta">Conti β (0 = preset)</label><input id="run-conti-beta" type="number" step="any" value="0" required></div>
-<div class="field fresh-run-only"><label for="run-conti-kappa">Bulk coefficient κ (0 = default)</label><input id="run-conti-kappa" type="number" min="0" step="any" value="0" required></div>
+<div class="field fresh-run-only"><label for="run-conti-beta">Conti β</label><input id="run-conti-beta" type="number" step="any" value="-0.25" data-use-preset required></div>
+<div class="field fresh-run-only"><label for="run-conti-kappa">Bulk coefficient κ</label><input id="run-conti-kappa" type="number" min="0" step="any" value="4" data-use-preset required></div>
 <div class="field"><label for="run-initial-noise">Initial guess noise</label><input id="run-initial-noise" type="number" min="0" step="any" value="0" required></div>
 </div>
 <div class="field-label"><label for="run-extra">MTS2D key = value settings</label>
@@ -174,7 +174,9 @@
 </div></fieldset></template>
 </section>
 <section class="view" id="monitor"><div class="intro"><h1>Monitor data</h1></div>
-<article class="card" id="jobs-card"><div class="section-row"><h2>Run inventory</h2><div class="inline-fields"><select id="jobs-site" aria-label="Server or campaign"><option value="site:local">LOCAL</option></select><button class="small" id="refresh-jobs">Refresh</button><button class="small" id="inventory-columns" type="button" aria-controls="inventory-column-menu" aria-expanded="false">Columns</button><button class="small hidden" id="remove-missing" type="button">Remove all missing</button><button class="small hidden" id="archive-campaign">Archive campaign settings</button></div></div><div id="inventory-updated" class="muted" role="status">Refresh to update data overview.</div><p id="inventory-coverage" class="muted"></p><div class="table-wrap"><table><thead><tr id="inventory-header">
+<article class="card" id="jobs-card"><div class="section-row"><h2>Run inventory</h2><div class="inline-fields"><select id="jobs-site" aria-label="Server or campaign"><option value="site:local">LOCAL</option></select><button class="small" id="refresh-jobs" type="button" title="Update active and new runs. Reuse completed records.">Fast refresh</button><button class="small" id="full-refresh-jobs" type="button" title="Verify all runs in the selection and detect missing folders.">Full refresh</button><button class="small" id="inventory-columns" type="button" aria-controls="inventory-column-menu" aria-expanded="false">Columns</button><button class="small hidden" id="remove-missing" type="button">Remove all missing</button><button class="small hidden" id="archive-campaign">Archive campaign settings</button></div></div><div id="inventory-updated" class="muted" role="status">Refresh to update data overview.</div>
+<div id="inventory-refresh-status" class="muted" role="status"></div>
+<p id="inventory-coverage" class="muted"></p><div class="table-wrap"><table><thead><tr id="inventory-header">
 <th scope="col" data-column="simulation"><button class="inventory-sort" data-sort="simulation" type="button">Simulation</button></th>
 <th scope="col" data-column="actions">Actions</th>
 <th scope="col" data-column="state"><button class="inventory-sort" data-sort="state" type="button">State</button></th>
@@ -359,7 +361,7 @@
 <p>Configuration hashes locate folders from their original settings. Each folder contains its configuration. Campaign metadata supplies descriptions of missing settings without changing hashes.</p>
 <p>MTS2D starts directly from its prepared folder. With --resume it selects a completed checkpoint and recovers output. A run-directory lock prevents concurrent writes. Chained allocations use explicit scheduler dependencies.</p>
 <p>Retained binaries are shared between jobs. Campaign metadata records their paths and local archival copies. Update MTS on servers transfers the manager, campaigns and source; queued direct commands continue using their saved binary.</p>
-<p>Scheduler state describes allocations. Macro data and termination.json describe scientific progress and completion. For remote sites, Refresh retrieves a newer inventory or starts a scan. If a scan starts, click Refresh again to retrieve the completed inventory.</p>
+<p>Scheduler state describes allocations. Macro data and termination.json describe scientific progress and completion. Fast refresh waits for the updated inventory and reuses completed records. Full refresh verifies all runs in the selection. If a remote full scan starts, click Full refresh again to collect the result.</p>
 <p>The October 2026 benchmark retains its original Eigen binary and historical worker commands.</p>
 </details></template>
 <dialog id="operation-warning" aria-labelledby="operation-warning-title" aria-describedby="operation-warning-message">

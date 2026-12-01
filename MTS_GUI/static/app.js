@@ -3,6 +3,9 @@ import {configureInventoryColumns} from './inventory_columns.js';
 
 const $ = id => document.getElementById(id);
 const usesTriangularReference = potential => ['contiTriangular', 'triangularCubic'].includes(potential);
+// Match the potential defaults in MTS2D's TElement constructor.
+const presetContiBeta = {contiSquare: -0.25, contiTriangular: 4, conti2Phase: 8 / 3, triangularCubic: 0};
+const contiFields = {conti_beta: 'conti-beta', conti_kappa: 'conti-kappa'};
 for (const panel of ['start', 'monitor']) $(panel).append($('simulation-help').content.cloneNode(true));
 let accessToken = location.hash.slice(1);
 try {
@@ -30,7 +33,7 @@ let plotSchema, plotValid = false, plotRequest = 0, plotCheckRequest = 0, plotTi
 let campaignCsvRequest = 0;
 let previewBusy = false, previewAutomatic = true, previewRevision = 0, previewManualPending = false;
 let plotPresets = [], loadedPresetId = null, monitorPlot = null, filePlot = null;
-let animationPresets = [], loadedAnimationPresetId = null, recoveringWorkspace = true, draftTimer, initialRefresh = false;
+let animationPresets = [], loadedAnimationPresetId = null, recoveringWorkspace = true, draftTimer, refreshingState = false;
 let animationRequest = 0, animationSourceKey = '', animationLatticeKey = '';
 let animationHeatmapKind, animationRangeScan, lastAnimationScan;
 let animationFieldRequest = 0;
@@ -63,7 +66,7 @@ function fillMonitorSources(campaigns = lastState?.campaigns || inventorySnapsho
     site => new Option(siteLabel(site.label || site.name), site.name)));
   if ([...hard.options].some(option => option.value === previousHard)) hard.value = previousHard;
 }
-const actionButtons = ['install-packages','build-simulator','overview-build','run-button','campaign-run','plot-button','animate-preview-button','animate-preview-menu-button','animate-button','refresh-jobs','remove-missing','archive-campaign','hard-refresh','update-managers','build-servers','ssh-check','ssh-install','ssh-add','quit','restart'];
+const actionButtons = ['install-packages','build-simulator','overview-build','run-button','campaign-run','plot-button','animate-preview-button','animate-preview-menu-button','animate-button','refresh-jobs','full-refresh-jobs','remove-missing','archive-campaign','hard-refresh','update-managers','build-servers','ssh-check','ssh-install','ssh-add','quit','restart'];
 function buttonHint(button) {
   if (button.parentElement.classList.contains('action-hint')) return button.parentElement;
   const hint = document.createElement('span');
@@ -196,7 +199,8 @@ async function operation(action, data = {}) {
     run: 'Start simulation', resume: 'Resume', remove_missing: 'Remove all missing',
     animate: 'Generate animation', animate_preview: 'Preview animation', local_output: 'Change local output',
     ssh_build: 'Build MTS2D', build_servers: 'Build on servers'};
-  const entry = terminalMessage(action === 'inventory' ? 'Refresh: ' + (data.campaign || siteLabel(data.site)) :
+  const refreshLabel = {inventory: 'Fast refresh', hard_refresh: 'Full refresh'}[action];
+  const entry = terminalMessage(refreshLabel ? refreshLabel + ': ' + (data.campaign || siteLabel(data.site)) :
     labels[action] || action, command, 'running', action);
   pendingOperation = entry;
   updateActions();
@@ -278,21 +282,27 @@ async function loadInventory(logSelection = true) {
   const selection = inventorySelection(), selected = $('jobs-site').value, request = ++inventoryRequest;
   const entry = logSelection ? terminalMessage('Data source: ' + (selection.campaign || siteLabel(selection.site)),
     'Reading cached inventories, campaign definitions and local copies.', 'running') : null;
-  inventorySnapshot = null; inventoryAge();
-  $('jobs').innerHTML = '<tr><td colspan="6" class="empty">Loading local inventory…</td></tr>';
+  const keepSnapshot = !logSelection && inventorySnapshot;
+  if (!keepSnapshot) {
+    inventorySnapshot = null; inventoryAge();
+    $('jobs').innerHTML = '<tr><td colspan="6" class="empty">Loading local inventory…</td></tr>';
+  }
   try {
     const snapshot = await api('inventory?' + new URLSearchParams(selection));
     if (request !== inventoryRequest || selected !== $('jobs-site').value) {
       if (entry) finishMessage(entry, 'Selection changed; this result was not displayed.');
-      return;
+      return false;
     }
     const counts = showInventory(snapshot, selection);
     if (entry) finishMessage(entry, counts + (!snapshot.rows.length ? ' Refresh to update data overview.' : ''));
     updateActions();
+    return true;
   } catch (error) {
     if (entry) finishMessage(entry, error.message, 'failed'); else message(error.message);
-    if (request !== inventoryRequest) return;
-    $('jobs').innerHTML = '<tr><td colspan="6" class="empty">Local inventory could not be loaded.</td></tr>';
+    if (request === inventoryRequest && !keepSnapshot) {
+      $('jobs').innerHTML = '<tr><td colspan="6" class="empty">Local inventory could not be loaded.</td></tr>';
+    }
+    return false;
   }
 }
 function showInventory(snapshot, selection) {
@@ -314,6 +324,7 @@ function showInventory(snapshot, selection) {
   return counts;
 }
 function updateActions() {
+  updateContiDefaults();
   if (!lastState) {
     updateRunActions('Connecting to MTS.', 'Connecting to MTS.');
     return;
@@ -411,6 +422,7 @@ function updateActions() {
   for (const id of ['slurm-generate', 'slurm-review']) $(id).disabled = busy || !slurmSchema;
   $('slurm-execute').disabled = busy || !slurmReviewedToken;
   $('refresh-jobs').disabled ||= !ready;
+  $('full-refresh-jobs').disabled ||= !ready;
   $('hard-refresh').disabled ||= !ready;
   for (const id of ['update-managers', 'build-servers']) {
     $(id).disabled ||= !ready || !lastState.sites.some(site => site.remote);
@@ -575,7 +587,8 @@ function renderTerminal(history = backendHistory) {
     if (container.children[index] !== node) container.insertBefore(node, container.children[index] || null);
     node.dataset.state = entry.state;
     node.dataset.warning = Boolean(entry.warning);
-    node.querySelector('summary span').textContent = `${entry.title} · ${entry.state}`;
+    const pendingScan = entry.pendingScan || entry.result?.inventory_messages?.length;
+    node.querySelector('summary span').textContent = `${entry.title} · ${pendingScan ? 'scan pending' : entry.state}`;
     const inventory = ['inventory', 'hard_refresh'].includes(entry.action);
     node.querySelector('summary').title = inventory || entry.command?.startsWith('ssh ') ?
       entry.title : entry.command || entry.title;
@@ -866,7 +879,13 @@ function renderInventory(rows) {
     row.site ? siteLabel(row.site) + (row.local_paths?.length ? ' · local copy' : '') : null;
   const timestamp = row => Date.parse(row.run_date || row.status.started_at || '');
   const compareText = new Intl.Collator(undefined, {numeric: true, sensitivity: 'base'}).compare;
-  const value = {simulation: displayName, state: row => row.status.state, load: row => row.progress.fraction,
+  const stateLabel = ({status}) => {
+    if (status.state === 'failed') return status.failure_reason ? 'Error: ' + status.failure_reason : 'Error';
+    if (status.state === 'missing') return 'Missing';
+    if (status.state === 'queued') return status.scheduler_hold ? 'Held' : 'Queued';
+    return status.state;
+  };
+  const value = {simulation: displayName, state: stateLabel, load: row => row.progress.fraction,
     etr: row => row.progress.remaining_seconds ?? null, runtime: row => row.progress.runtime_seconds ?? null,
     date: row => Number.isNaN(timestamp(row)) ? null : timestamp(row), source: sourceLabel}[inventorySort];
   rows = [...rows].sort((a, b) => {
@@ -880,16 +899,14 @@ function renderInventory(rows) {
   const visibility = () => items.forEach(({tr, parents}) => {tr.hidden = parents.some(key => !inventoryOpen.get(key));});
   const renderRow = row => {
     const tr = document.createElement('tr'), status = row.status.state;
-    const stateLabel = status === 'failed' ?
-      (row.status.failure_reason ? 'Error: ' + row.status.failure_reason : 'Error') :
-      status === 'missing' ? 'Missing' : status;
+    const label = stateLabel(row);
     tr.className = 'inventory-simulation';
     const percentage = row.progress.fraction === null ? '—' : (100 * row.progress.fraction).toFixed(1) + '%';
     const source = sourceLabel(row) || '—';
     const time = timestamp(row), date = Number.isNaN(time) ? '—' : inventoryDateFormat.format(time);
     const etr = row.progress.remaining_seconds == null ? '—' : row.progress.estimated_remaining;
     const runtime = row.progress.runtime_seconds == null ? '—' : row.progress.runtime;
-    const state = `<span class="badge ${status === 'finished' ? 'ready' : status === 'failed' ? 'failed' : ''}">${escape(stateLabel)}</span>` +
+    const state = `<span class="badge ${status === 'finished' ? 'ready' : status === 'failed' ? 'failed' : ''}">${escape(label)}</span>` +
       (row.termination ? ` <span class="inventory-termination" title="${escape(row.termination.stopReason)}">${escape(row.termination.stopReason)}</span>` : '');
     const content = {
       simulation: escape(displayName(row)), actions: '<div class="table-actions"></div>',
@@ -897,7 +914,7 @@ function renderInventory(rows) {
     };
     tr.innerHTML = columns.map(key => `<td data-column="${key}">${content[key]}</td>`).join('');
     const name = tr.querySelector('[data-column="simulation"]');
-    if (name) name.title = `${row.folder}\nConfiguration: ${row.config_hash}\nCampaign: ${row.campaign || '—'}\nState: ${stateLabel}\nLoad: ${percentage}\nETR: ${etr}\nRuntime: ${runtime}\nDate: ${date}\nSource: ${source}`;
+    if (name) name.title = `${row.folder}\nConfiguration: ${row.config_hash}\nCampaign: ${row.campaign || '—'}\nState: ${label}\nLoad: ${percentage}\nETR: ${etr}\nRuntime: ${runtime}\nDate: ${date}\nSource: ${source}`;
     const actions = tr.querySelector('.table-actions');
     if (actions && row.attempt) {
       const logs = document.createElement('button'); logs.className = 'small'; logs.textContent = 'Log';
@@ -981,8 +998,8 @@ function renderInventory(rows) {
   visibility();
 }
 async function refresh() {
-  if (restarting || initialRefresh) return;
-  if (firstState) initialRefresh = true;
+  if (restarting || refreshingState) return;
+  refreshingState = true;
   try {
     const state = await api('state');
     if (restarting) return;
@@ -1051,6 +1068,7 @@ async function refresh() {
       entry.state = task.state;
       entry.command = task.command;
       entry.warning = task.warning;
+      entry.pendingScan = Boolean(task.result?.inventory_messages?.length);
       if (task.state !== 'running') entry.legacy = false;
     }
     renderConnections(state.ssh_connections || []);
@@ -1061,8 +1079,10 @@ async function refresh() {
       if (task.action === 'run_campaign') await loadStartOptions();
     }
     updateActions();
-    $('task-badge').textContent = task.state;
-    $('task-badge').className = 'badge ' + (task.state === 'complete' ? 'ready' : task.state);
+    const inventoryTask = ['inventory', 'hard_refresh'].includes(task.action);
+    const pendingScan = task.result?.inventory_messages?.length;
+    $('task-badge').textContent = pendingScan ? 'Scan pending' : task.state;
+    $('task-badge').className = 'badge ' + (pendingScan ? '' : task.state === 'complete' ? 'ready' : task.state);
     renderTerminal(terminalHistory);
     const animation = ['animate', 'animate_preview'].includes(task.action);
     $('abort').classList.toggle('hidden', task.state !== 'running');
@@ -1072,9 +1092,18 @@ async function refresh() {
       'Saving the completed animation output.') : task.cancellable ? 'Abort this read; keep cached data and running simulations.' :
       'This operation changes files or submits jobs and cannot be safely interrupted.';
     const revision = `${task.id}:${task.inventory_revision}`;
-    if (task.inventory_revision && revision !== lastInventoryUpdate) {
-      lastInventoryUpdate = revision; await loadInventory(false);
+    if (task.inventory_revision && revision !== lastInventoryUpdate && await loadInventory(false)) {
+      lastInventoryUpdate = revision;
       if ($('plot').classList.contains('active')) checkCampaignCsv();
+    }
+    if (inventoryTask) {
+      $('inventory-refresh-status').textContent = task.state === 'running' ?
+        (task.action === 'inventory' ? 'Fast refresh in progress…' : 'Checking full refresh…') :
+        pendingScan ? task.result.inventory_messages.join(' ') :
+        task.state === 'failed' ? task.error :
+        task.state === 'partial' ? 'Some inventories could not be updated. See the terminal.' :
+        task.state === 'aborted' ? 'Refresh aborted.' :
+        task.inventory_revision ? (revision === lastInventoryUpdate ? 'Inventory updated.' : 'Loading updated inventory…') : '';
     }
     if (task.state === 'failed') {
       $('task-result').textContent = task.warning ? 'Action required. See the terminal.' : task.error;
@@ -1175,20 +1204,14 @@ async function refresh() {
   } catch (error) {
     if (lastConnectionError !== error.message) message('Connection failed. ' + error.message);
     lastConnectionError = error.message;
-  } finally {initialRefresh = false;}
+  } finally {refreshingState = false;}
   refreshLocalMonitor();
 }
 $('install-packages').onclick = () => operation('install');
 $('overview-build').onclick = $('build-simulator').onclick = () => operation('build');
-$('refresh-jobs').onclick = () => {
-  const selection = inventorySelection();
-  if (lastState.sites.some(site => site.name === selection.site && !site.remote)) {
-    refreshLocalInventory(selection.site);
-  } else {
-    operation('inventory', selection);
-  }
-};
+$('refresh-jobs').onclick = () => operation('inventory', inventorySelection());
 $('remove-missing').onclick = () => operation('remove_missing', inventorySelection());
+$('full-refresh-jobs').onclick = () => operation('hard_refresh', inventorySelection());
 $('hard-refresh').onclick = () => operation('hard_refresh', {site: $('hard-refresh-site').value});
 $('update-managers').onclick = () => operation('update_managers');
 $('build-servers').onclick = () => operation('build_servers');
@@ -1288,7 +1311,7 @@ const runFields = {
   segmentLoad: 'segment', repeat: 'repeat',
   writeMeshVTUs: 'write-vtus', vtuFilesPerUnitLoad: 'vtu-rate', logDuringMinimization: 'log-minimization',
   minimizer: 'minimizer', energyFunction: 'energy-function', initialGuessNoise: 'initial-noise',
-  conti_beta: 'conti-beta', conti_kappa: 'conti-kappa',
+  ...contiFields,
   indenterRadius: 'indenter-radius', indentationContact: 'indentation-contact',
 };
 const rectangleEdges = ['top', 'bottom', 'left', 'right'];
@@ -1462,7 +1485,32 @@ $('run-write-vtus').onchange = () => {
   if (isLoadedCampaignBase()) campaignSweepChanged();
   updateActions();
 };
-$('run-energy-function').onchange = $('run-reconnection').onchange = updateActions;
+function updateContiDefaults() {
+  const beta = $('run-conti-beta'), kappa = $('run-conti-kappa');
+  if (beta.hasAttribute('data-use-preset')) beta.value = presetContiBeta[$('run-energy-function').value];
+  kappa.min = kappa.hasAttribute('data-use-preset') ? '' : '0';
+  if (kappa.hasAttribute('data-use-preset')) {
+    const bulkOverride = $('run-extra').value.match(/^[ \t]*bulkModulus[ \t]*=[ \t]*([^#\r\n]+)/m)?.[1].trim();
+    kappa.value = bulkOverride && Number.isFinite(Number(bulkOverride))
+      ? Number(bulkOverride) : continuationPlan?.settings.bulkModulus ?? startOptions?.defaults.bulkModulus ?? 4;
+  }
+}
+function setContiFields(settings = {}) {
+  for (const [key, id] of Object.entries(contiFields)) {
+    const input = $('run-' + id);
+    input.value = settings[key] ?? 0;
+    input.toggleAttribute('data-use-preset', input.valueAsNumber === 0);
+  }
+}
+for (const id of Object.values(contiFields)) {
+  const input = $('run-' + id);
+  input.oninput = () => input.removeAttribute('data-use-preset');
+  input.onchange = () => {
+    if (input.valueAsNumber === 0) input.setAttribute('data-use-preset', '');
+  };
+}
+$('run-energy-function').onchange = () => {setContiFields(); updateActions();};
+$('run-reconnection').onchange = updateActions;
 $('run-axial-method').onchange = $('run-driven-edge').onchange = renderExperiment;
 for (const edge of rectangleEdges) $('run-edge-' + edge).onchange = updateActions;
 $('run-directions').oninput = () => {
@@ -1491,8 +1539,9 @@ function runConfiguration() {
     if (['indenterRadius', 'indentationContact'].includes(key) && !indentationExperiment()) continue;
     const input = $('run-' + id);
     if (key === 'vtuFilesPerUnitLoad' && input.disabled && Number.isNaN(input.valueAsNumber)) continue;
-    settings[key] = input.type === 'checkbox' ? input.checked :
-      input.type === 'number' ? input.valueAsNumber : input.value;
+    // Keep the native zero sentinel for untouched preset values.
+    settings[key] = input.hasAttribute('data-use-preset') ? 0 :
+      input.type === 'checkbox' ? input.checked : input.type === 'number' ? input.valueAsNumber : input.value;
   }
   for (const key of continuationPlan?.fixed_settings ?? []) {
     if (!hasRunField(key)) settings[key] = continuationPlan.settings[key];
@@ -1519,10 +1568,11 @@ function showPreset(settings) {
   const rectangle = settings.boundary === 'rectangle';
   $('run-axial-method').value = rectangle ? 'displacement' : 'affine';
   for (const [key, id] of Object.entries(runFields)) {
+    if (Object.hasOwn(contiFields, key)) continue;
     const input = $('run-' + id);
     if (input.type === 'checkbox') input.checked = settings[key];
     else if (key === 'boundary' && (rectangle || settings.boundary === 'fixedBottom')) input.value = 'fixed';
-    else if (['indenterRadius', 'conti_beta', 'conti_kappa'].includes(key)) input.value = settings[key] ?? input.defaultValue;
+    else if (key === 'indenterRadius') input.value = settings[key] ?? input.defaultValue;
     else if (key === 'indentationContact') input.value = settings[key] ?? 'penalty';
     else input.value = settings[key];
   }
@@ -1534,6 +1584,7 @@ function showPreset(settings) {
     .filter(([key, value]) => !hasRunField(key) && !continuationPlan?.fixed_settings.includes(key) &&
       value !== startOptions.defaults[key])
     .map(([key, value]) => key + ' = ' + value).join('\n');
+  setContiFields(settings);
   setDirectionChoices(settings.directions);
   $('run-advanced').open = Boolean(settings.conti_beta || settings.conti_kappa) || settings.loading !== 'relaxation' ||
     (settings.deformation !== 'sequentialSlip' && (settings.repeat || settings.directions.includes(',')));
@@ -1610,6 +1661,7 @@ $('simulation-new').onclick = () => {
   setContinuation(null);
   customMesh.clear();
   $('run-form').reset();
+  setContiFields();
   $('run-advanced').open = false;
   $('run-site').value = site;
   $('simulation-download').disabled = true;
@@ -2588,9 +2640,13 @@ function saveWorkspaceDraft() {
   if (recoveringWorkspace || !lastState || !Object.values(lastState.packages).every(Boolean) || !$('plot-form')) return;
   try {
     const plot = plotSchema && $('plot-x').value && $('plot-y').value ? plotSelection(true) : null;
+    const fields = captureFields(draftForms);
+    for (const id of Object.values(contiFields)) {
+      if ($('run-' + id).hasAttribute('data-use-preset')) fields['run-' + id] = '0';
+    }
     sessionStorage.setItem(draftKey, JSON.stringify({
       version: 1, workspace: lastState.workspace, view: document.querySelector('.view.active')?.id,
-      tab: $('animate-panel').hidden ? 'plot' : 'animate', fields: captureFields(draftForms),
+      tab: $('animate-panel').hidden ? 'plot' : 'animate', fields,
       details: [...document.querySelectorAll('details[id]')].filter(node => node.closest(draftPanels) && node.open).map(node => node.id),
       monitorPlot, filePlot, plot, curve: opacityEditor.points, campaignAxes: campaignAxes(), continuationPlan,
       loadedCampaign: loadedCampaign?.name,
@@ -2700,6 +2756,7 @@ async function recoverWorkspace() {
       $('run-extra').value = $('run-extra').value.split('\n').filter(line =>
         !continuationPlan.fixed_settings.includes(line.split('=', 1)[0].trim())).join('\n');
     }
+    setContiFields(Object.fromEntries(Object.entries(contiFields).map(([key, id]) => [key, $('run-' + id).value])));
     renderExperiment();
     if ($('campaign-base').value) await $('campaign-base').onchange();
     skipped.push(...restoreFields('#campaign-form', draft.fields));

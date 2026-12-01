@@ -607,7 +607,11 @@ the source update. Enabled SSH destinations update
 concurrently using threads; profiles on the same destination update together
 and share source uploads for the same workspace. It verifies transfers and
 reports errors per server. Both individual and bulk updates refresh the GUI's
-connection and version status afterward. The manager CLI supports a forced
+connection and version status afterward. Connection checks and deployments share
+an authenticated OpenSSH connection per destination for commands and rsync
+transfers. GUI deployment also uses that connection for the final status check.
+Connection sharing is scoped to the operation, and host-key probes use a fresh
+connection. The manager CLI supports a forced
 update through `mts update-managers --force`; the GUI uses version checks.
 Installation records associate site profiles with their remote manager locations.
 Server updates verify the local simulator source before contacting execution
@@ -615,12 +619,15 @@ hosts. If build inputs have uncommitted changes, the GUI reports the required
 Git steps in a dialog and a highlighted terminal entry. The same guidance
 appears when a local build is blocked by uncommitted inputs.
 
-Rsync stages the recorded build inputs and uses the installed source to reuse
-unchanged files on the server. Changed files transfer in full, avoiding rsync's
-block-level delta reconstruction. Before updating the managed snapshot, the
-manager verifies the staged inputs against the source checksum. Installation
-preserves unchanged files and their timestamps, removes obsolete listed inputs,
-and verifies the result. A failed transfer discards its staging directory
+Manager updates preserve bytecode for unchanged modules. Modified and removed
+modules have their bytecode cleared before the new package is verified.
+
+Rsync stages the recorded build inputs and uses hard links to reuse matching
+files from the installed source. Changed files transfer in full, avoiding
+rsync's block-level delta reconstruction. Before updating the managed
+snapshot, the manager verifies the staged inputs against the source checksum.
+Installation replaces changed files atomically, preserves unchanged timestamps,
+removes obsolete listed inputs and verifies the result. A failed transfer discards its staging directory
 and reports the diagnostic once for profiles sharing that workspace.
 Compilation remains a separate operation. Prepared configuration files,
 scientific output and retained binary paths remain available to submitted jobs.
@@ -947,20 +954,27 @@ configuration and continues with the remaining members.
 ## 14. Monitoring and inventory
 
 The GUI reads local cached inventories, campaign definitions and downloaded
-copies. For each remote profile, **Refresh** downloads a newer completed
-snapshot when one is available. If the desktop already has the latest
-snapshot, or the site has yet to produce one, **Refresh** requests a background
-scan. Click **Refresh** again to check its progress or download the completed
-snapshot. **Last update** shows when the displayed snapshot was generated.
+copies. **Fast refresh** updates active and newly indexed runs. For Slurm
+sites it reads the queue once, then uses attempt receipts and accounting for
+jobs that have left the queue. It reuses cached finished, failed and stopped
+runs until a lifecycle change invalidates the record, settings metadata changes,
+or a cached attempt reappears in the queue. **Full refresh** verifies all runs
+in the selection and rebuilds the index for a server selection.
+For remote profiles, **Fast refresh** starts a scan for the current request,
+waits for its snapshot and updates Monitor data automatically. **Full refresh**
+starts a background scan or collects an eligible full snapshot. Click **Full
+refresh** again to check pending sites or collect their results. **Last update**
+shows when the displayed snapshot was generated.
 An unavailable server or a failed scan leaves the previous snapshot visible.
 Campaign views show both discovered and missing members.
 Server records are grouped as Running, Queued and Completed, in that order.
+The State column distinguishes held Slurm jobs within the Queued group.
 Campaign views group records by site with the same status subgroups. Completed
 includes failed and stopped attempts, whose outcome remains explicit. Missing
 simulations, local copies and unknown states remain labelled separately.
 Failed attempts show the error reason when their logs or scheduler accounting
-identify it. Otherwise they show **Error**. A registered folder that is absent at
-refresh appears as **Missing**. **Remove all missing** removes those records
+identify it. Otherwise they show **Error**. Use **Full refresh** to detect
+missing folders among cached completed runs. **Remove all missing** removes those records
 from the selected inventory after rechecking folder paths on their execution
 sites.
 Groups are collapsible. Locally available saved settings identify subgroups
@@ -982,13 +996,15 @@ together after the scan succeeds. The request reports the indexed simulation
 count and any cached storage estimates. Initial wait estimates scale with the
 indexed count. Later estimates use the last successful scan of the selection
 when it used the same refresh mode. Remote requests allow 60 seconds for
-transport and make at most three attempts for timeouts or connection failures.
-Site profiles are contacted independently.
+transport and make at most three consecutive attempts for timeouts or
+connection failures. Fast requests wait on the execution host for up to
+45 seconds per connection. The desktop continues waiting if the scan is
+still running. Site profiles are contacted independently.
 
 Campaign refresh checks enabled site profiles using the campaign's saved
 configuration hashes. It works without an existing server snapshot and sends one
-batched selection per profile. The server reads matching indexed runs and reuses
-eligible finished records; unrelated jobs are not refreshed. An absent run index
+batched selection per profile. The server reads matching indexed runs. Fast
+refresh can reuse eligible terminal records. An absent run index
 is constructed before the selection is read. Local results merge with unrelated
 cached rows. Campaign and full-server refresh times are recorded separately,
 and a failed server retains its previous records.
