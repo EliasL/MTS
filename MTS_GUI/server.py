@@ -657,7 +657,8 @@ class Handler(BaseHTTPRequestHandler):
                 query = parse_qs(urlsplit(self.path).query)
                 campaign = query.get("campaign", [None])[0]
                 site = query.get("site", [None if campaign is not None else "local"])[0]
-                self.reply(200, self.server.app.monitor.inventory_overview(site=site, campaign=campaign))
+                monitor = self.server.app.monitor
+                self.reply(200, monitor.browser_inventory(monitor.inventory_overview(site=site, campaign=campaign)))
             elif path == "/api/archive_history":
                 self.reply(200, self.server.app.monitor.archive_history())
             elif path == "/api/plot_options":
@@ -683,9 +684,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, self.server.app.load_campaign(query.get("name", [""])[0]))
             elif path == "/api/plot_check":
                 from MTS_Plotting.campaign_plot import prepared_plot, validate_axes
+                from MTS_Plotting.fits import fit_series
                 data = json.loads(parse_qs(urlsplit(self.path).query)["selection"][0])
                 _, result = prepared_plot(*self.server.app.plots.plot_inputs(data))
                 result = result | {"warnings": result["warnings"] + validate_axes(result, data)}
+                fit_series(result, data)
                 self.reply(200, {k: result[k] for k in ("warnings", "runs", "expected", "mode")})
             elif path == "/api/plot_presets":
                 self.reply(200, self.server.app.plots.plot_presets())
@@ -738,7 +741,8 @@ class Handler(BaseHTTPRequestHandler):
             if action == "slurm_program":
                 self.reply(200, self.server.app.slurm_program(data))
             elif action == "inventory_local":
-                self.reply(200, self.server.app.monitor.refresh_local_inventory(**data))
+                monitor = self.server.app.monitor
+                self.reply(200, monitor.browser_inventory(monitor.refresh_local_inventory(**data)))
             elif action == "mesh_preview":
                 self.reply(200, self.server.app.mesh_preview(data), "application/vnd.vtk.vtu")
             elif action == "run_template":
@@ -747,6 +751,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, self.server.app.monitor.run_conflict(data))
             elif action == "plot_preview":
                 self.reply(200, self.server.app.plots.plot_preview(data))
+            elif action == "plot_code":
+                self.reply(200, self.server.app.plots.export_plot_code(data))
             elif action == "plot_presets":
                 self.reply(200, self.server.app.plots.plot_presets(data))
             elif action == "animation_presets":

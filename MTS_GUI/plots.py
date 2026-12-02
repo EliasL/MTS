@@ -6,6 +6,7 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+from pprint import pformat
 import re
 import secrets
 import shutil
@@ -458,16 +459,25 @@ class Plots:
         return (manifest.is_file() and file_digest(manifest) == row["manifest_sha256"]
                 and (not row.get("termination") or (folder / "termination.json").is_file()))
 
+    def campaign_csv_destination(self, campaign, data, profiles):
+        from MTS_Management.cluster import paths
+
+        destination = Path(data).expanduser().resolve() if data else self.campaign_downloads(campaign)
+        if (destination.is_file() or (destination / "manifest.json").exists()
+                or any(destination.is_relative_to(Path(paths(site)["output_root"]))
+                       for site in profiles.values() if not site.ssh)):
+            return self.campaign_downloads(campaign)
+        return destination
+
     def campaign_csv_outdated(self, campaign, data):
         from MTS_Management.errors import ExpectedError
 
-        destination = Path(data).expanduser().resolve() if data else self.campaign_downloads(campaign)
-        _, sources = self.campaign_csv_sources(campaign)
-        single_run = (destination / "manifest.json").is_file()
+        profiles, sources = self.campaign_csv_sources(campaign)
+        destination = self.campaign_csv_destination(campaign, data, profiles)
         try:
             for group in sources.values():
                 _, row = self.campaign_csv_source(destination, group)
-                folder = destination if single_run else destination / Path(row["folder"]).name
+                folder = destination / Path(row["folder"]).name
                 if not self.campaign_csv_current(folder, row):
                     return True
         except ExpectedError:
@@ -475,17 +485,13 @@ class Plots:
         return False
 
     def refresh_campaign_csvs(self, data):
-        from MTS_Management.cluster import fetch_many, paths
+        from MTS_Management.cluster import fetch_many
         from MTS_Management.errors import ExpectedError
         from MTS_Management.files import digest, read_json
 
         campaign, requested_data = data["campaign"], data.get("data")
         profiles, sources = self.campaign_csv_sources(campaign)
-        destination = Path(requested_data).expanduser().resolve() if requested_data else self.campaign_downloads(campaign)
-        if (destination.is_file() or (destination / "manifest.json").exists()
-                or any(destination.is_relative_to(Path(paths(site)["output_root"]))
-                       for site in profiles.values() if not site.ssh)):
-            destination = self.campaign_downloads(campaign)
+        destination = self.campaign_csv_destination(campaign, requested_data, profiles)
         batches = {}
         for identity, group in sources.items():
             name, row = self.campaign_csv_source(destination, group)
@@ -508,18 +514,30 @@ class Plots:
         for name, rows in batches.items():
             self.workspace.check_cancelled()
             label = site_label(name)
-            self.workspace.log(f"{label}: Downloading campaign data for {len(rows):,} simulations.")
+            progress_key = ("campaign-download", name)
+
+            def progress(phase, count, total):
+                if phase == "inventory":
+                    line = f"Checking remote records for {total:,} simulations."
+                elif phase == "transfer":
+                    line = f"Downloading campaign CSVs ({count:,}/{total:,} tables received)."
+                else:
+                    line = f"Verifying downloads ({count:,}/{total:,} simulations checked)."
+                self.workspace.log(f"{label}: {line}", progress=progress_key)
+
             manifests = {identity: row["manifest_sha256"] for identity, row in rows.items()}
             receipt = self.state / "campaign-retrievals" / (digest([str(destination), name]) + ".json")
             try:
                 fetched = fetch_many(profiles[name], manifests, destination, expected_manifests=manifests,
                                      retain_binaries=False, cancel=self.workspace.cancel, inventory_timeout=300,
-                                     receipt_path=receipt, force_transfer=True)
+                                     receipt_path=receipt, force_transfer=True, report_progress=progress)
             except (ConnectionError, subprocess.SubprocessError, ExpectedError) as error:
                 errors[name] = str(error)
                 self.workspace.log(f"{label}: {error}")
             else:
                 downloaded += len(fetched)
+                self.workspace.log(f"{label}: Downloaded and verified {len(fetched):,} simulations.",
+                                   progress=progress_key)
         if errors and not downloaded:
             raise ExpectedError("Campaign data could not be downloaded. See the terminal for details.")
         return {"campaign_csv_refresh": {"campaign": campaign, "requested_data": requested_data,
@@ -680,3 +698,31 @@ class Plots:
         for warning in result["warnings"]:
             self.workspace.log(warning)
         return result | {"pdf": str(path.relative_to(self.state / "figures")), "name": path.name}
+
+    def export_plot_code(self, data):
+        from MTS_Plotting.campaign_plot import APPEARANCE
+
+        source, root, spec = self.plot_inputs(data)
+        selection = {key: value for key, value in spec.items() if key not in APPEARANCE}
+        appearance = {key: value for key, value in spec.items() if key in APPEARANCE and key != "show_all"}
+        code = f'''from pathlib import Path
+
+import matplotlib as mpl
+from MTS_Plotting.campaign_plot import draw, prepared_plot
+from MTS_Plotting.style import STYLE
+
+campaign = Path({str(Path(source).absolute())!r})
+data = Path({str(Path(root).expanduser().resolve())!r})
+
+selection = {pformat(selection, sort_dicts=False)}
+appearance = {pformat(appearance, sort_dicts=False)}
+
+schema, prepared = prepared_plot(campaign, data, selection)
+with mpl.rc_context(STYLE):
+    fig, ax = draw(schema, prepared, selection | appearance)
+
+    # You can override any ax or fig settings here instead of changing MTS_Plotting functions.
+
+    fig.savefig("campaign-plot.pdf", bbox_inches="tight", dpi=120)
+'''
+        return {"name": "campaign-plot.py", "text": code}

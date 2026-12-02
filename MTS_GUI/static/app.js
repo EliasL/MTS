@@ -29,11 +29,13 @@ try {
   const saved = JSON.parse(sessionStorage.getItem('mts-terminal-history') || 'null');
   if (saved?.token === accessToken && Array.isArray(saved.entries)) clientHistory = saved.entries;
 } catch {} // Terminal feedback remains available when browser storage is blocked.
-let plotSchema, plotValid = false, plotRequest = 0, plotCheckRequest = 0, plotTimer;
+let plotSchema, plotValid = false, plotRequest = 0, plotCheckRequest = 0, plotTimer, plotChecking;
 let campaignCsvRequest = 0;
 let previewBusy = false, previewAutomatic = true, previewRevision = 0, previewManualPending = false;
 let plotPresets = [], loadedPresetId = null, monitorPlot = null, filePlot = null;
 let animationPresets = [], loadedAnimationPresetId = null, recoveringWorkspace = true, draftTimer, refreshingState = false;
+let pendingPlotDraft, pendingAnimationDraft, pendingSlurmDraft, plotOpening, animationOpening, slurmOpening;
+let archiveLoaded = false, plotSourcesDirty = false;
 let animationRequest = 0, animationSourceKey = '', animationLatticeKey = '';
 let animationHeatmapKind, animationRangeScan, lastAnimationScan;
 let animationFieldRequest = 0;
@@ -82,6 +84,7 @@ const disabledReasons = {
   'simulation-download': 'Save or select a preset first.',
   'campaign-run': 'Select a saved campaign first.',
   'plot-button': 'Complete the plot configuration first.',
+  'plot-code-button': 'Complete the plot configuration first.',
   'plot-preview-update': 'Select valid plot settings and wait for any active preview to finish.',
   'plot-other-seeds': 'Choose a simulation before selecting other seeds.',
   'plot-preset-new': 'Configure a plot from the Plot page first.',
@@ -181,11 +184,34 @@ function view(name) {
   document.querySelectorAll('.sidebar [data-view]').forEach(el => el.classList.toggle('active', el.dataset.view === name));
   try {sessionStorage.setItem('mts-panel', name);} catch {} // Navigation works when storage is blocked.
   if (name !== 'monitor') localMonitorRefreshPending = false;
-  if (enteringMonitor) {
-    localMonitorRefreshPending = true;
-    refreshLocalMonitor();
+  if (enteringMonitor) localMonitorRefreshPending = true;
+  loadVisibleView();
+  if (!firstState) updateActions();
+}
+function loadVisibleView() {
+  if (firstState || !lastState || !Object.values(lastState.packages).every(Boolean)) return;
+  if ($('start').classList.contains('active')) queueCampaignSize();
+  if ($('monitor').classList.contains('active')) {
+    if (!inventorySnapshot && !inventoryLoading && $('jobs-site').value) {
+      loadInventory(false).finally(refreshLocalMonitor);
+    } else refreshLocalMonitor();
   }
-  if (name === 'plot' && plotSchema) checkCampaignCsv();
+  if ($('plot').classList.contains('active')) {
+    if (plotOpening) return;
+    if (pendingPlotDraft || !plotSchema && !$('plot-campaign').value) openPlotView();
+    else if (plotSourcesDirty) fillPlotSources(lastState.campaigns || []).then(loadVisibleView);
+    else if (!$('plot-panel').hidden) {
+      checkCampaignCsv();
+      if (!plotValid && !previewBusy && !plotTimer && plotChecking !== plotCheckRequest) {
+        schedulePlotCheck({restored: !$('plot-preview-image').classList.contains('hidden')});
+      }
+    } else if (pendingAnimationDraft) restoreSavedAnimation();
+  }
+  if ($('setup').classList.contains('active') && $('advanced-tools').open && $('slurm-control').open) openSlurmTools();
+  if ($('setup').classList.contains('active') && $('advanced-tools').open && $('archive-log').open && !archiveLoaded) {
+    archiveLoaded = true;
+    loadArchiveLog();
+  }
 }
 document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => view(button.dataset.view)));
 try {view(sessionStorage.getItem('mts-panel') || 'overview');} catch {}
@@ -233,7 +259,7 @@ async function refreshLocalInventory(site) {
   } finally {updateActions();}
 }
 function refreshLocalMonitor() {
-  if (!localMonitorRefreshPending || firstState || recoveringWorkspace) return;
+  if (!localMonitorRefreshPending || firstState || recoveringWorkspace || inventoryLoading) return;
   const selection = inventorySelection();
   const site = lastState.sites.find(site => !site.remote && (!selection.site || site.name === selection.site));
   if (!monitorAutoRefresh.checked || !site) {
@@ -278,8 +304,10 @@ function inventoryAge() {
     element.append(line);
   }
 }
+let inventoryLoading = false;
 async function loadInventory(logSelection = true) {
   const selection = inventorySelection(), selected = $('jobs-site').value, request = ++inventoryRequest;
+  inventoryLoading = true;
   const entry = logSelection ? terminalMessage('Data source: ' + (selection.campaign || siteLabel(selection.site)),
     'Reading cached inventories, campaign definitions and local copies.', 'running') : null;
   const keepSnapshot = !logSelection && inventorySnapshot;
@@ -303,7 +331,7 @@ async function loadInventory(logSelection = true) {
       $('jobs').innerHTML = '<tr><td colspan="6" class="empty">Local inventory could not be loaded.</td></tr>';
     }
     return false;
-  }
+  } finally {if (request === inventoryRequest) inventoryLoading = false;}
 }
 function showInventory(snapshot, selection) {
   inventorySnapshot = snapshot;
@@ -350,7 +378,8 @@ function updateActions() {
   const campaignSiteReason = siteReason($('campaign-site').value);
   const campaignSelection = {name: $('campaign-saved').value, site: $('campaign-site').value};
   const checkKey = JSON.stringify(campaignSelection);
-  if (campaignSelection.name && !campaignSiteReason && !busy && campaignReadiness?.key !== checkKey) {
+  if ($('start').classList.contains('active') && !recoveringWorkspace &&
+      campaignSelection.name && !campaignSiteReason && !busy && campaignReadiness?.key !== checkKey) {
     checkCampaignReadiness(campaignSelection, checkKey);
   }
   const checking = campaignReadiness?.key === checkKey && campaignReadiness.pending;
@@ -407,6 +436,7 @@ function updateActions() {
   $('campaign-save-problem').hidden = !saveProblem;
   if ($('campaign-save-problem').textContent !== saveProblem) $('campaign-save-problem').textContent = saveProblem;
   $('plot-button').disabled ||= !ready || !plotValid;
+  $('plot-code-button').disabled = busy || !ready || !plotValid;
   $('plot-csv-refresh').disabled = busy || !ready;
   for (const id of ['animate-button', 'animate-preview-button', 'animate-preview-menu-button']) {
     $(id).disabled ||= !ready || $('animation-settings').hidden;
@@ -771,7 +801,10 @@ async function loadArchiveLog() {
     updateActions();
   } catch (error) {status.textContent = error.message;}
 }
-$('archive-log').ontoggle = () => {if ($('archive-log').open) loadArchiveLog();};
+$('archive-log').ontoggle = () => {
+  if (!$('archive-log').open) archiveLoaded = false;
+  else loadVisibleView();
+};
 const runMoreMenu = $('run-more-menu');
 let runMoreAnchor;
 runMoreMenu.addEventListener('beforetoggle', event => {
@@ -1032,9 +1065,16 @@ async function refresh() {
       if (!firstState && startOptions && JSON.stringify(state.campaigns) !== JSON.stringify(previousCampaigns)) await loadStartOptions();
       fillSites(state.sites);
       fillMonitorSources(state.campaigns || inventorySnapshot?.campaigns);
-      if (ready && state.sites.length && state.interface_version >= 3) await loadInventory(!firstState);
-      if (ready) await fillPlotSources(state.campaigns || []);
-      if (ready && (firstState || JSON.stringify(state.sites) !== JSON.stringify(previousSites))) await loadSlurmOptions();
+      if (ready && !firstState) {
+        if ($('monitor').classList.contains('active') && state.sites.length) loadInventory(false);
+        else inventorySnapshot = null;
+        plotSourcesDirty = true;
+        if ($('plot').classList.contains('active') && !plotOpening) loadVisibleView();
+        if (slurmSchema && JSON.stringify(state.sites) !== JSON.stringify(previousSites)) {
+          slurmSchema = null;
+          loadVisibleView();
+        }
+      }
     }
     updateActions();
     if (firstState) {
@@ -1043,13 +1083,11 @@ async function refresh() {
         sessionStorage.removeItem('mts-token');
       } catch {} // Remember only a token accepted by this running server.
       if (!ready) view('setup');
-      if (ready) {
-        await loadAnimationPresets();
-        await recoverWorkspace();
-      }
+      if (ready) await recoverWorkspace();
       recoveringWorkspace = false;
       firstState = false;
-      if ($('plot-preview-image').classList.contains('hidden')) schedulePlotCheck();
+      updateActions();
+      loadVisibleView();
     }
     const task = state.task, terminalHistory = state.history ?? [];
     const scan = task.animation_scan;
@@ -1092,8 +1130,13 @@ async function refresh() {
       'Saving the completed animation output.') : task.cancellable ? 'Abort this read; keep cached data and running simulations.' :
       'This operation changes files or submits jobs and cannot be safely interrupted.';
     const revision = `${task.id}:${task.inventory_revision}`;
-    if (task.inventory_revision && revision !== lastInventoryUpdate && await loadInventory(false)) {
-      lastInventoryUpdate = revision;
+    if (task.inventory_revision && revision !== lastInventoryUpdate) {
+      if ($('monitor').classList.contains('active')) {
+        if (await loadInventory(false)) lastInventoryUpdate = revision;
+      } else {
+        inventorySnapshot = null;
+        lastInventoryUpdate = revision;
+      }
       if ($('plot').classList.contains('active')) checkCampaignCsv();
     }
     if (inventoryTask) {
@@ -1161,6 +1204,11 @@ async function refresh() {
         if (task.result.warnings?.length) $('plot-warning').textContent = task.result.warnings.join(' ');
       }
       if (task.result?.plot_selection) {
+        if (pendingPlotDraft && !plotOpening) openPlotView();
+        await plotOpening;
+        await animationOpening;
+        pendingPlotDraft = null;
+        pendingAnimationDraft = null;
         const previous = task.result.previous_selection;
         const follow = !previous || $('plot-campaign').value === previous;
         monitorPlot = task.result;
@@ -1734,14 +1782,17 @@ $('simulation-download').onclick = async () => {
   const name = $('simulation-preset').value;
   try {
     const {text} = await api('simulation_preset', {action: 'load', name});
-    const url = URL.createObjectURL(new Blob([text], {type: 'text/plain'}));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = name + '.conf';
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadText(text, name + '.conf');
   } catch (error) {message(error.message);}
 };
+function downloadText(text, name) {
+  const url = URL.createObjectURL(new Blob([text], {type: 'text/plain'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 $('run-form').onsubmit = event => {
   event.preventDefault();
   if (!$('run-button').disabled) {
@@ -1818,8 +1869,10 @@ function campaignSweepData() {
 function queueCampaignSize() {
   clearTimeout(campaignSizeTimer);
   const request = ++campaignSizeRequest;
+  if (recoveringWorkspace || !$('start').classList.contains('active')) return;
   const status = $('campaign-size');
   campaignSizeTimer = setTimeout(async () => {
+    if (!$('start').classList.contains('active')) return;
     try {
       const {jobs} = await api('campaign_size', campaignSweepData());
       if (request !== campaignSizeRequest) return;
@@ -1972,7 +2025,7 @@ function animationSelection() {
   return {campaign: $('plot-campaign').value, data: $('plot-data').value.trim(),
     seed: !seed || seed === 'all' ? 'all' : JSON.parse(seed)};
 }
-function showVisualization(tab) {
+function showVisualization(tab, {load = true} = {}) {
   for (const name of ['plot', 'animate']) {
     const active = name === tab;
     $(name + '-tab').setAttribute('aria-selected', String(active));
@@ -1982,10 +2035,12 @@ function showVisualization(tab) {
   const seed = $('plot-seed').options[0];
   if (seed) seed.textContent = tab === 'animate' ? 'All seeds' : 'Mean of available seeds ± sample SD';
   $('animation-settings').disabled = tab !== 'animate';
+  if (!load || plotOpening) return;
   checkCampaignCsv();
   if (tab === 'animate') {
     clearTimeout(plotTimer);
-    return loadAnimationOptions();
+    plotTimer = undefined;
+    return pendingAnimationDraft ? restoreSavedAnimation() : loadAnimationOptions();
   } else if (!plotValid) schedulePlotCheck();
 }
 for (const tab of ['plot', 'animate']) {
@@ -2267,9 +2322,14 @@ function isFilePlot() {
   return filePlot?.plot_selection === $('plot-campaign').value;
 }
 async function selectDataFile(selection) {
+  if (pendingPlotDraft && !plotOpening) openPlotView();
+  await plotOpening;
+  await animationOpening;
+  pendingPlotDraft = null;
+  pendingAnimationDraft = null;
   filePlot = selection;
-  view('plot');
   await fillPlotSources(lastState?.campaigns || [], selection);
+  view('plot');
   await showVisualization(selection.plot_selection === '@csv' ? 'plot' : 'animate');
   $('plot').scrollIntoView({block: 'start'});
   queueWorkspaceDraft();
@@ -2320,7 +2380,8 @@ $('plot-other-seeds').onchange = event => {
   event.target.checked = monitorPlot.include_seeds;
   operation('plot_monitor', {selection: monitorPlot.plot_selection, include_seeds: include});
 };
-async function fillPlotSources(campaigns, runSelection = null) {
+async function fillPlotSources(campaigns, runSelection = null, {load = true} = {}) {
+  plotSourcesDirty = false;
   const select = $('plot-campaign'), previous = select.value;
   const selected = runSelection?.plot_selection || previous;
   select.replaceChildren(...campaigns.map(name => new Option(name, name)));
@@ -2328,13 +2389,13 @@ async function fillPlotSources(campaigns, runSelection = null) {
   if (monitorPlot) select.prepend(new Option(monitorPlot.plot_name, monitorPlot.plot_selection));
   if ([...select.options].some(option => option.value === selected)) select.value = selected;
   else if (campaigns.length) select.value = campaigns[0];
-  if (select.value && (!plotSchema || select.value !== previous || runSelection)) {
+  if (load && (select.value !== previous || select.value && (!plotSchema || runSelection))) {
     await loadPlotOptions(true, null, Boolean(runSelection?.previous_selection));
   }
-  if (firstState) await loadPlotPresets();
 }
-async function loadPlotOptions(resetSource, saved = null, keepAxes = false) {
-  const request = ++plotRequest; ++plotCheckRequest; ++previewRevision; ++animationRequest; clearTimeout(plotTimer);
+async function loadPlotOptions(resetSource, saved = null, keepAxes = false, {activate = true} = {}) {
+  const request = ++plotRequest; ++plotCheckRequest; ++previewRevision; ++animationRequest;
+  clearTimeout(plotTimer); plotTimer = undefined;
   ++campaignCsvRequest;
   $('plot-csv-refresh').hidden = true;
   plotSchema = null;
@@ -2351,7 +2412,7 @@ async function loadPlotOptions(resetSource, saved = null, keepAxes = false) {
   $('plot-normalization').disabled = csv;
   if (csv) $('plot-normalization').value = 'none';
   $('animation-settings').hidden = true;
-  if (!$('plot-campaign').value) {loadAnimationOptions(); return;}
+  if (!$('plot-campaign').value) {if (activate) loadAnimationOptions(); return;}
   $('plot-warning').textContent = 'Reading local data columns…';
   try {
     const query = new URLSearchParams({campaign: $('plot-campaign').value});
@@ -2381,8 +2442,14 @@ async function loadPlotOptions(resetSource, saved = null, keepAxes = false) {
       $('plot-show-all').checked = Boolean(saved.show_all);
       $('legend-cols').value = saved.ncols || 1; $('legend-loc').value = saved.legend_loc || 'best';
       $('legend-style').value = saved.legend_style || 'compact';
+      $('legend-split').checked = Boolean(saved.legend_split);
+      $('plot-fit-model').value = saved.fit_model || 'none';
+      $('plot-fit-group').value = saved.fit_group || 'none';
+      $('plot-fit-range').value = saved.fit_range?.join(', ') || '';
       for (const axis of ['x', 'y']) {
         $('plot-' + axis + 'scale').value = saved[axis + 'scale'] || 'linear';
+        $('plot-' + axis + '-plain-ticks').checked = Boolean(saved[axis + '_plain_ticks']);
+        $('plot-' + axis + '-data-ticks').checked = Boolean(saved[axis + '_data_ticks']);
         $(axis + 'lim').value = saved[axis + 'lim']?.join(', ') || '';
         const input = $('plot-' + axis + 'label');
         input.dataset.edited = String(typeof saved[axis + 'label'] === 'string');
@@ -2398,9 +2465,9 @@ async function loadPlotOptions(resetSource, saved = null, keepAxes = false) {
   } catch (error) {
     if (request !== plotRequest) return;
     plotSchema = null; $('plot-warning').textContent = error.message; updateActions();
-    if (recoveringWorkspace && saved) throw error;
+    if (!activate && saved) throw error;
   }
-  if (request === plotRequest) {
+  if (activate && request === plotRequest) {
     checkCampaignCsv();
     loadAnimationOptions();
   }
@@ -2452,6 +2519,7 @@ function updatePlotControls(saved = null) {
   fixedFields(plotSchema, schedulePlotCheck, saved?.fixed); legendAliases(plotSchema, schedulePlotCheck, saved?.legend_aliases); schedulePlotCheck();
 }
 function plotSelection(draft = false) {
+  const fitModel = $('plot-fit-model').value;
   return {campaign: $('plot-campaign').value, data: $('plot-data').value,
     x: $('plot-x').value, y: $('plot-y').value, color: $('plot-color').value || null, gradient: $('plot-gradient').value || null,
     seed: $('plot-seed').value === 'all' ? 'all' : JSON.parse($('plot-seed').value), normalization: $('plot-normalization').value,
@@ -2460,13 +2528,23 @@ function plotSelection(draft = false) {
     ncols: +$('legend-cols').value, legend_loc: $('legend-loc').value,
     xlim: draft ? null : limits('xlim'), ylim: draft ? null : limits('ylim'),
     xscale: $('plot-xscale').value, yscale: $('plot-yscale').value, show_all: $('plot-show-all').checked,
+    x_plain_ticks: $('plot-x-plain-ticks').checked, y_plain_ticks: $('plot-y-plain-ticks').checked,
+    x_data_ticks: $('plot-x-data-ticks').checked, y_data_ticks: $('plot-y-data-ticks').checked,
     xlabel: $('plot-xlabel').dataset.edited === 'true' ? $('plot-xlabel').value : null,
     ylabel: $('plot-ylabel').dataset.edited === 'true' ? $('plot-ylabel').value : null,
-    legend_style: $('legend-style').value,
+    legend_style: $('legend-style').value, legend_split: $('legend-split').checked,
+    fit_model: fitModel, fit_group: $('plot-fit-group').value,
+    fit_range: draft || fitModel === 'none' ? null : limits('plot-fit-range', 'Fit range limits'),
     legend_aliases: Object.fromEntries([...$('legend-aliases').querySelectorAll('[data-property]')].map(el => [el.dataset.property, el.value.trim()]))};
 }
-function schedulePlotCheck() {
-  clearTimeout(plotTimer); ++plotCheckRequest; ++previewRevision;
+function schedulePlotCheck({restored = false} = {}) {
+  clearTimeout(plotTimer); plotTimer = undefined; ++plotCheckRequest; ++previewRevision;
+  const group = $('plot-fit-group');
+  for (const option of group.options) {
+    option.disabled = option.value !== 'none' && !$('plot-' + option.value).value;
+  }
+  if (group.selectedOptions[0]?.disabled) group.value = 'none';
+  group.disabled = $('plot-fit-range').disabled = $('plot-fit-model').value === 'none';
   plotValid = false; updateActions();
   $('plot-preview-image').parentElement.classList.add('is-stale');
   if (!plotSchema || $('plot-panel').hidden) return;
@@ -2478,23 +2556,36 @@ function schedulePlotCheck() {
   const issue = axisIssue(plotSchema, $('plot-x').value, $('plot-y').value);
   if (issue) {$('plot-warning').textContent = issue; return;}
   if (!$('plot-data').value) {$('plot-warning').textContent = 'No local data is available. Download campaign results or choose a local collection.'; return;}
-  if (recoveringWorkspace) return;
-  if (!previewAutomatic) {
-    $('plot-preview-status').textContent = 'Automatic preview paused after a render exceeded 5 s. Press Update preview.';
+  if (recoveringWorkspace || plotOpening || !$('plot').classList.contains('active')) return;
+  const savedPreview = restored && !$('plot-preview-image').classList.contains('hidden');
+  if (savedPreview || !previewAutomatic) {
+    $('plot-preview-status').textContent = savedPreview ? 'Saved preview. Checking plot data…' :
+      'Automatic preview paused after a render exceeded 5 s. Press Update preview.';
     // Validation remains available without rendering a new image.
     const request = plotCheckRequest;
     plotTimer = setTimeout(async () => {
+      plotTimer = undefined;
+      if (!$('plot').classList.contains('active') || $('plot-panel').hidden) return;
+      plotChecking = request;
       try {
         const result = await api('plot_check?' + new URLSearchParams({selection: JSON.stringify(plotSelection())}));
         if (request !== plotCheckRequest) return;
         showPlotValidation(result); plotValid = true;
-      } catch (error) {if (request === plotCheckRequest) $('plot-warning').textContent = error.message;}
-      updateActions();
+        if (savedPreview) $('plot-preview-status').textContent = 'Saved preview. Press Update preview to redraw.';
+      } catch (error) {
+        if (request === plotCheckRequest) {
+          $('plot-warning').textContent = error.message;
+          if (savedPreview) $('plot-preview-status').textContent = 'Saved preview. Plot validation failed.';
+        }
+      } finally {
+        if (plotChecking === request) plotChecking = undefined;
+        updateActions();
+      }
     }, 400);
     return;
   }
   $('plot-preview-status').textContent = 'Preview out of date.';
-  plotTimer = setTimeout(() => requestPlotPreview(false), 400);
+  plotTimer = setTimeout(() => requestPlotPreview(false, {wait: restored}), 400);
 }
 function showPlotValidation(result) {
   if (isFilePlot() && filePlot.plot_selection === '@csv') {
@@ -2504,8 +2595,9 @@ function showPlotValidation(result) {
   $('plot-warning').textContent = `${result.mode === 'curve' ? 'Response curves' : 'Scalar comparison'}; ${result.runs} available runs of ${result.expected} selected. ` +
     (result.warnings.join(' ') || 'Equal weight per seed; uncertainty: sample standard deviation.');
 }
-async function requestPlotPreview(manual) {
-  clearTimeout(plotTimer);
+async function requestPlotPreview(manual, {wait = false} = {}) {
+  clearTimeout(plotTimer); plotTimer = undefined;
+  if (!manual && (!$('plot').classList.contains('active') || $('plot-panel').hidden)) return;
   if (!plotSchema || axisIssue(plotSchema, $('plot-x').value, $('plot-y').value)) return;
   if (previewBusy) {previewManualPending ||= manual; return;}
   const revision = previewRevision;
@@ -2514,10 +2606,11 @@ async function requestPlotPreview(manual) {
   previewBusy = true; updateActions(); $('plot-preview-status').textContent = 'Rendering preview…';
   const slow = setTimeout(() => {
     previewAutomatic = false;
-    $('plot-preview-status').textContent = 'Rendering exceeds 5 s. Further previews require Update preview.';
+    $('plot-preview-status').textContent = wait ? 'Still rendering the restored plot…' :
+      'Rendering exceeds 5 s. Further previews require Update preview.';
   }, 5000);
   try {
-    const result = await api('plot_preview', {...selection, automatic: !manual});
+    const result = await api('plot_preview', {...selection, automatic: !manual && !wait});
     if (result.manual || result.busy) {
       previewAutomatic = false;
       $('plot-preview-status').textContent = result.busy ? 'Previous preview is still rendering. Press Update preview when it finishes.' :
@@ -2540,7 +2633,8 @@ async function requestPlotPreview(manual) {
   } finally {
     clearTimeout(slow); previewBusy = false; updateActions();
     const pending = previewManualPending; previewManualPending = false;
-    if (pending || (revision !== previewRevision && previewAutomatic)) requestPlotPreview(pending);
+    if (pending || (revision !== previewRevision && previewAutomatic && !$('plot-panel').hidden &&
+                    $('plot').classList.contains('active'))) requestPlotPreview(pending);
   }
 }
 function formFields(scope) {
@@ -2644,7 +2738,7 @@ function saveWorkspaceDraft() {
     for (const id of Object.values(contiFields)) {
       if ($('run-' + id).hasAttribute('data-use-preset')) fields['run-' + id] = '0';
     }
-    sessionStorage.setItem(draftKey, JSON.stringify({
+    const saved = {
       version: 1, workspace: lastState.workspace, view: document.querySelector('.view.active')?.id,
       tab: $('animate-panel').hidden ? 'plot' : 'animate', fields,
       details: [...document.querySelectorAll('details[id]')].filter(node => node.closest(draftPanels) && node.open).map(node => node.id),
@@ -2659,7 +2753,23 @@ function saveWorkspaceDraft() {
         video: $('animate-output').hidden ? null : mediaPath('animate-video', 'src'),
         videoTime: $('animate-video').currentTime, pdf: mediaPath('plot-open-pdf', 'href')},
       previewAutomatic, appliedTask: lastResult, slurmCriteria: slurmCriteria(), scroll: window.scrollY,
-    }));
+    };
+    for (const [draft, scope, keys, mediaKeys] of [
+      [pendingPlotDraft, '#plot-form', ['tab', 'monitorPlot', 'filePlot', 'plot', 'presets', 'previewAutomatic'],
+        ['plot', 'pdf', 'stale']],
+      [pendingPlotDraft || pendingAnimationDraft, '#animate-panel', ['curve', 'animationRangeScan', 'animationSourceKey',
+        'animationLatticeKey', 'lastAnimationScan'], ['animation', 'video', 'videoTime']],
+      [pendingSlurmDraft, '#slurm-control', ['slurmCriteria'], []],
+    ]) {
+      if (!draft) continue;
+      for (const key of keys) saved[key] = draft[key];
+      for (const key of mediaKeys) saved.media[key] = draft.media?.[key];
+      const panel = document.querySelector(scope);
+      for (const [id, value] of Object.entries(draft.fields)) {
+        if (panel.contains($(id)) || scope === '#plot-form' && /^(fixed-|legend-alias-)/.test(id)) fields[id] = value;
+      }
+    }
+    sessionStorage.setItem(draftKey, JSON.stringify(saved));
   } catch {} // A browser may deny access to session storage.
 }
 function queueWorkspaceDraft() {
@@ -2700,8 +2810,8 @@ function restoreMedia(saved) {
     $('plot-preview-image').parentElement.classList.toggle('is-stale', Boolean(saved.stale));
     $('plot-preview-status').textContent = saved.stale ? 'Preview out of date.' : '';
   }
-  $('animate-preview-output').hidden = !saved.animation;
-  $('animate-output').hidden = !saved.video;
+  if (Object.hasOwn(saved, 'animation')) $('animate-preview-output').hidden = !saved.animation;
+  if (Object.hasOwn(saved, 'video')) $('animate-output').hidden = !saved.video;
   if (saved.pdf) $('plot-open-pdf').classList.remove('hidden');
   if (saved.video && Number.isFinite(saved.videoTime)) {
     const video = $('animate-video');
@@ -2739,7 +2849,6 @@ async function recoverWorkspace() {
       sort.closest('th').setAttribute('aria-sort', inventoryAscending ? 'ascending' : 'descending');
     }
     for (const [key, open] of draft.inventory.open) inventoryOpen.set(key, Boolean(open));
-    if ($('jobs-site').value) await loadInventory(false);
   });
   await attempt('simulation and campaign settings', async () => {
     if (draft.loadedCampaign) {
@@ -2763,89 +2872,129 @@ async function recoverWorkspace() {
     restoreCampaignAxes(draft.campaignAxes);
     if (skipped.length) throw new Error('Some options are no longer available.');
   });
-  await attempt('setup settings', async () => {
-    const skipped = restoreFields('#advanced-tools', draft.fields);
-    if (slurmSchema && draft.slurmCriteria) {
-      $('slurm-criteria').replaceChildren();
-      for (const criterion of draft.slurmCriteria) {
-        if (!Object.hasOwn(slurmSchema.fields, criterion.field)) {
-          skipped.push(criterion.field);
-          continue;
-        }
-        addSlurmCriterion(criterion);
-      }
-    }
-    if (skipped.length) throw new Error('Some options are no longer available.');
-  });
-  await attempt('plot settings', async () => {
-    const name = draft.fields['plot-campaign'];
-    if (draft.filePlot) {
-      filePlot = draft.filePlot;
-      $('plot-campaign').prepend(new Option(filePlot.plot_name, filePlot.plot_selection));
-    }
-    if (draft.monitorPlot) {
-      const source = draft.monitorPlot.plot_selection;
-      await attempt('the Monitor plot selection', async () => {
-        await api('plot_options?' + new URLSearchParams({campaign: source}));
+  pendingSlurmDraft = draft;
+  pendingPlotDraft = draft;
+  restoreFields('#advanced-tools', {'hard-refresh-site': draft.fields['hard-refresh-site'] ?? $('hard-refresh-site').value});
+  for (const id of draft.details) if ($(id)?.tagName === 'DETAILS') $(id).open = true;
+  if (Number.isFinite(draft.scroll)) requestAnimationFrame(() => window.scrollTo(0, draft.scroll));
+}
+
+function openPlotView() {
+  const draft = pendingPlotDraft;
+  const form = $('plot-form');
+  form.inert = true;
+  plotOpening = (async () => {
+    try {
+      if (draft) {
+        filePlot = draft.filePlot;
         monitorPlot = draft.monitorPlot;
-        $('plot-campaign').prepend(new Option(monitorPlot.plot_name, source));
-      });
-      if (!monitorPlot && name === source) return;
-    }
-    if (!name) return;
-    if (![...$('plot-campaign').options].some(option => option.value === name)) {
-      throw new Error('The selected campaign or simulation is unavailable.');
-    }
-    $('plot-campaign').value = name;
-    $('plot-data').value = draft.fields['plot-data'] || '';
-    await loadPlotOptions(false, draft.plot, true);
-    if (!plotSchema) throw new Error($('plot-warning').textContent);
-    const skipped = restoreFields('#plot-panel', draft.fields);
-    if ($('plot-data').value && plotSchema && !axisIssue(plotSchema, $('plot-x').value, $('plot-y').value)) {
-      let spec;
-      try {spec = plotSelection();} catch {} // Keep an unfinished axis limit available for editing.
-      if (spec) {
-        const result = await api('plot_check?' + new URLSearchParams({selection: JSON.stringify(spec)}));
-        showPlotValidation(result);
-        plotValid = true;
+        pendingAnimationDraft = draft;
+        showVisualization(draft.tab === 'animate' ? 'animate' : 'plot', {load: false});
+        previewAutomatic = draft.previewAutomatic !== false;
+        if (draft.media) restoreMedia({plot: draft.media.plot, pdf: draft.media.pdf, stale: true});
       }
+      const presets = Promise.all([loadPlotPresets(), loadAnimationPresets()]);
+      await fillPlotSources(lastState.campaigns || [], null, {load: false});
+      const name = draft?.fields['plot-campaign'];
+      if (name) {
+        if (![...$('plot-campaign').options].some(option => option.value === name)) {
+          throw new Error('The saved selection is unavailable. Choose a campaign or simulation.');
+        }
+        $('plot-campaign').value = name;
+        $('plot-data').value = draft.fields['plot-data'] || '';
+      }
+      await loadPlotOptions(!name, draft?.plot, Boolean(name), {activate: false});
+      await presets;
+      if (draft) {
+        loadedPresetId = plotPresets.some(preset => preset.id === draft.presets?.plot) ? draft.presets.plot : null;
+        loadedAnimationPresetId = animationPresets.some(preset => preset.id === draft.presets?.animation) ? draft.presets.animation : null;
+        restoreFields('.plot-presets', draft.fields);
+        const skipped = restoreFields('#plot-panel', draft.fields);
+        if (skipped.length) throw new Error('Some options are no longer available.');
+      }
+    } catch (error) {
+      message('Could not restore plot settings. ' + error.message);
+    } finally {
+      pendingPlotDraft = null;
+      plotOpening = null;
+      form.inert = false;
+      if ($('plot').classList.contains('active')) {
+        checkCampaignCsv();
+        if ($('animate-panel').hidden) schedulePlotCheck({restored: Boolean(draft)});
+        else if (pendingAnimationDraft) restoreSavedAnimation();
+        else loadAnimationOptions();
+      }
+      updateActions();
     }
-    if (skipped.length) throw new Error('Some options are no longer available.');
-  });
-  await attempt('animation settings', async () => {
-    animationSourceKey = draft.animationSourceKey || '';
-    animationLatticeKey = draft.animationLatticeKey || '';
-    await showVisualization(draft.tab === 'animate' ? 'animate' : 'plot');
-    if (draft.fields['animate-kind']?.startsWith(vtuFieldPrefix)) await showAnimationFields(true);
-    const skipped = restoreFields(animationFields, draft.fields);
-    if (!Object.hasOwn(draft.fields, 'animate-stress-limit') && !$('animate-energy-min').value) {
-      $('animate-energy-min').value = $('animate-energy-min').defaultValue;
+  })();
+  return plotOpening;
+}
+
+function restoreSavedAnimation() {
+  if (animationOpening) return animationOpening;
+  const draft = pendingAnimationDraft;
+  if (!draft) return loadAnimationOptions();
+  animationSourceKey = draft.animationSourceKey || '';
+  animationLatticeKey = draft.animationLatticeKey || '';
+  const source = JSON.stringify(animationSelection());
+  const settings = $('animation-settings');
+  settings.inert = true;
+  animationOpening = (async () => {
+    try {
+      await loadAnimationOptions();
+      if (source !== JSON.stringify(animationSelection())) return;
+      if (draft.fields['animate-kind']?.startsWith(vtuFieldPrefix)) await showAnimationFields(true);
+      if (source !== JSON.stringify(animationSelection())) return;
+      const skipped = restoreFields(animationFields, draft.fields);
+      if (!Object.hasOwn(draft.fields, 'animate-stress-limit') && !$('animate-energy-min').value) {
+        $('animate-energy-min').value = $('animate-energy-min').defaultValue;
+      }
+      opacityEditor.restore(draft.curve);
+      animationRangeScan = draft.animationRangeScan;
+      lastAnimationScan = draft.lastAnimationScan;
+      animationHeatmapKind = animationKind();
+      if (!Object.hasOwn(draft.fields, 'animate-symmetric')) {
+        $('animate-symmetric').checked = animationHeatmapKind !== 'energy';
+      }
+      updateAnimationControls();
+      if (draft.media && draft.animationSourceKey === JSON.stringify(animationSelection())) {
+        restoreMedia({animation: draft.media.animation, video: draft.media.video, videoTime: draft.media.videoTime});
+      }
+      if (skipped.length) throw new Error('Some options are no longer available.');
+    } catch (error) {
+      message('Could not restore animation settings. ' + error.message);
+    } finally {
+      pendingAnimationDraft = null;
+      animationOpening = null;
+      settings.inert = false;
+      updateActions();
     }
-    opacityEditor.restore(draft.curve);
-    animationRangeScan = draft.animationRangeScan;
-    lastAnimationScan = draft.lastAnimationScan;
-    animationHeatmapKind = animationKind();
-    if (!Object.hasOwn(draft.fields, 'animate-symmetric')) {
-      $('animate-symmetric').checked = animationHeatmapKind !== 'energy';
-    }
-    updateAnimationControls();
-    if (skipped.length) throw new Error('Some options are no longer available.');
-  });
-  await attempt('workspace details', async () => {
-    for (const id of draft.details) if ($(id)?.tagName === 'DETAILS') $(id).open = true;
-    loadedPresetId = plotPresets.some(preset => preset.id === draft.presets?.plot) ? draft.presets.plot : null;
-    loadedAnimationPresetId = animationPresets.some(preset => preset.id === draft.presets?.animation) ? draft.presets.animation : null;
-    restoreFields('.plot-presets', draft.fields);
-    previewAutomatic = draft.previewAutomatic !== false;
-    if (draft.media) {
-      const media = {...draft.media};
-      if (draft.animationSourceKey !== JSON.stringify(animationSelection())) media.animation = media.video = null;
-      if (!plotSchema || $('plot-campaign').value !== draft.fields['plot-campaign']) media.stale = true;
-      restoreMedia(media);
-    }
-    if (Number.isFinite(draft.scroll)) requestAnimationFrame(() => window.scrollTo(0, draft.scroll));
-  });
-  updateActions();
+  })();
+  return animationOpening;
+}
+
+function openSlurmTools() {
+  if (slurmOpening || slurmSchema && !pendingSlurmDraft) return;
+  slurmOpening = (async () => {
+    const draft = pendingSlurmDraft;
+    try {
+      await loadSlurmOptions();
+      if (!slurmSchema || !draft) return;
+      const skipped = restoreFields('#slurm-control', draft.fields);
+      if (draft.slurmCriteria) {
+        $('slurm-criteria').replaceChildren();
+        for (const criterion of draft.slurmCriteria) {
+          if (Object.hasOwn(slurmSchema.fields, criterion.field)) addSlurmCriterion(criterion);
+          else skipped.push(criterion.field);
+        }
+      }
+      pendingSlurmDraft = null;
+      if (skipped.length) message('Could not restore some advanced tool settings.');
+    } finally {slurmOpening = null;}
+  })();
+}
+for (const id of ['advanced-tools', 'slurm-control']) {
+  $(id).addEventListener('toggle', () => {if ($(id).open) loadVisibleView();});
 }
 
 async function loadPlotPresets() {
@@ -2883,13 +3032,26 @@ async function savePlotPreset(update) {
 document.querySelectorAll('.plot-slot').forEach(select => select.onchange = updatePlotControls);
 $('plot-show-all').onchange = updatePlotControls;
 $('plot-seed').onchange = () => {schedulePlotCheck(); loadAnimationOptions();};
-for (const id of ['plot-normalization', 'plot-reduction', 'legend-cols', 'legend-loc', 'plot-xscale', 'plot-yscale', 'xlim', 'ylim']) $(id).onchange = schedulePlotCheck;
-for (const axis of ['x', 'y']) $('plot-' + axis + 'label').oninput = event => {event.target.dataset.edited = 'true'; schedulePlotCheck();};
+for (const id of ['plot-normalization', 'plot-reduction', 'legend-cols', 'legend-loc', 'legend-split',
+  'plot-xscale', 'plot-yscale', 'xlim', 'ylim', 'plot-fit-model', 'plot-fit-group', 'plot-fit-range']) {
+  $(id).onchange = schedulePlotCheck;
+}
+for (const axis of ['x', 'y']) {
+  $('plot-' + axis + 'label').oninput = event => {event.target.dataset.edited = 'true'; schedulePlotCheck();};
+  $('plot-' + axis + '-plain-ticks').onchange = schedulePlotCheck;
+  $('plot-' + axis + '-data-ticks').onchange = schedulePlotCheck;
+}
 $('plot-labels-default').onclick = () => {for (const axis of ['x', 'y']) $('plot-' + axis + 'label').dataset.edited = 'false'; schedulePlotCheck();};
 $('legend-style').onchange = () => {legendAliases(plotSchema, schedulePlotCheck); schedulePlotCheck();};
 $('plot-preview-update').onclick = () => requestPlotPreview(true);
 $('plot-preset-new').onclick = () => savePlotPreset(false);
 $('plot-preset-update').onclick = () => savePlotPreset(true);
+$('plot-code-button').onclick = async () => {
+  try {
+    const {name, text} = await api('plot_code', plotSelection());
+    downloadText(text, name);
+  } catch (error) {message(error.message);}
+};
 $('plot-form').onsubmit = event => {
   event.preventDefault();
   try {

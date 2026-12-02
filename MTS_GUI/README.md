@@ -86,23 +86,37 @@ folder browsing requires Zenity or KDialog. A full path can be entered directly.
 
 ## Plot and animate
 
+Restart restores the selected page and loads data for other pages as they are
+opened. A saved plot preview remains visible while its data is checked. Export
+becomes available after validation.
+
 Select a campaign and local data collection, or select a run in Monitor data.
 For campaigns, a red **Refresh** button indicates missing or outdated CSVs
 relative to the latest saved Monitor inventory. Click it to download those
 files and reload the plot options. When no collection is selected, MTS
-creates one for the campaign.
+creates one for the campaign. Download progress appears in the Terminal.
 
 Plot a saved response column against load for a curve, or select a varied
 campaign parameter on X for scalar comparisons. Assign other varied parameters
 to colour or gradient, or hold them fixed. A scalar response can use the first,
 last, mean, minimum or maximum of the saved rows. Timing summaries use completed
-sampling targets and exclude diagnostic runs.
+sampling targets and exclude diagnostic runs. Response plots can use the accepted
+steps from a partial run. The plot reports missing samples, omitted diagnostic
+rows and runs excluded because their data could not be validated.
 
 The seed mean weights each available seed equally and displays sample standard
 deviation when available. With differing monotonic load grids, interpolation is
 restricted to the common load interval. Select one seed to inspect repeated or
 nonmonotonic loads on incompatible grids. Preview and PDF export use the same
 plot specification. Named presets retain the axes, filters and appearance.
+When both color and gradient are assigned, **Separate color and gradient keys**
+lists the colors and uses grayscale samples to identify the shades.
+Under **Legend and axes → Fit**, choose **Linear** for a fit in the plotted
+units or **Power law** on logarithmic axes. Group fits by color or gradient
+to compare slopes. Leave the fit range blank to use all shared X values or
+enter a narrower range. The legend reports the fitted slope or exponent.
+**Export code** downloads a Python script that uses MTSPlot and the selected
+local data. Edit the Matplotlib figure or axes in the script before saving.
 
 For **Animate**, select one run with saved mesh snapshots. In **View**, use
 **Show all options** to list the cell and point fields stored in the selected

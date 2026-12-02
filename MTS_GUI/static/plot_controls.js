@@ -67,9 +67,12 @@ export function syncAxisLabels(plotSchema) {
   }
 }
 
-export function limits(id) {
+export function limits(id, label = 'Axis limits') {
   if (!$(id).value.trim()) return null;
-  const values = $(id).value.split(',').map(Number);
-  if (values.length !== 2 || !values.every(Number.isFinite) || values[0] >= values[1]) throw new Error('Axis limits need two increasing numbers separated by a comma.');
+  const parts = $(id).value.split(',');
+  const values = parts.map(Number);
+  if (values.length !== 2 || parts.some(part => !part.trim()) || !values.every(Number.isFinite) || values[0] >= values[1]) {
+    throw new Error(label + ' need two increasing numbers separated by a comma.');
+  }
   return values;
 }

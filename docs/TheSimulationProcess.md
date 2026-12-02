@@ -1072,6 +1072,8 @@ The Plot tab's **Refresh** explicitly downloads missing and outdated campaign
 tables in batches by execution profile. Runs without an observed macro table
 are excluded. The plot uses the selected collection, or a managed download
 collection when the selection is empty or points to a native output location.
+The Terminal reports remote record checks, transferred CSV counts and verified
+run counts on one updating line per execution profile.
 
 Binary archival copies use the local retained-binary archive described in
 section 2.3. Copying scientific output does not itself schedule or execute a run.

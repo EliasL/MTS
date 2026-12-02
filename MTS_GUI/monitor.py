@@ -86,11 +86,12 @@ class Monitor:
                              "(identity TEXT, scope TEXT, updated_at REAL, PRIMARY KEY(identity, scope))")
             database.execute("CREATE TABLE IF NOT EXISTS inventory_snapshot_revisions "
                              "(identity TEXT, scope TEXT, revision TEXT NOT NULL, PRIMARY KEY(identity, scope))")
-            record = database.execute("SELECT updated_at, rows FROM inventory WHERE identity = ?", (identity,)).fetchone()
             if rows is not None:
                 if not isinstance(rows, list):
                     raise ValueError("Inventory response must be a list of simulations")
                 if requested is not None:
+                    record = database.execute("SELECT updated_at, rows FROM inventory WHERE identity = ?",
+                                              (identity,)).fetchone()
                     if any(row["config_hash"] not in requested for row in rows):
                         raise ValueError("Scoped inventory returned an unrelated configuration")
                     database.execute("INSERT OR IGNORE INTO inventory_refresh VALUES (?, '*', ?)",
@@ -286,6 +287,13 @@ class Monitor:
                 "archived": len(archived - found), "archived_hashes": sorted(archived),
                 "uncached_sites": [site_label(name) for name, snapshot in snapshots.items()
                                    if snapshot["updated_at"] is None]}
+
+    @staticmethod
+    def browser_inventory(snapshot):
+        """Return table rows and selected attempt identifiers for Monitor data."""
+        detail = {"attempts", "settings", "settings_metadata"}
+        return snapshot | {"rows": [{key: value for key, value in row.items() if key not in detail}
+                                    for row in snapshot["rows"]]}
 
     def open_run_folder(self, data):
         from MTS_Management.cluster import load_sites, paths

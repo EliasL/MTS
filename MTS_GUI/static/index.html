@@ -205,20 +205,35 @@
 <div class="field" id="plot-normalization-field"><label for="plot-normalization">Y normalization</label><select id="plot-normalization"><option value="none">None</option><option value="L">Divide by L</option><option value="N">Divide by rows × cols</option></select></div>
 <div class="field" id="plot-reduction-field"><label for="plot-reduction">Response column as scalar</label><select id="plot-reduction"></select></div>
 </div></fieldset></div><div class="fields" id="fixed-fields"></div><p id="plot-warning" class="notice" role="status">Choose a campaign and local data, or select simulations in Monitor data.</p>
-<details id="plot-legend-axes"><summary>Legend and axes</summary><div class="fields">
+<details id="plot-legend-axes"><summary>Legend and axes</summary><div class="fields groups">
+<fieldset class="settings-group"><legend>X axis</legend><div class="fields stack">
+<div class="field"><label for="plot-xscale">Scale</label><select id="plot-xscale"><option value="linear">Linear</option><option value="log">Logarithmic</option></select></div>
+<div class="field"><label for="plot-xlabel">Label</label><input id="plot-xlabel"></div>
+<div class="field"><label for="xlim">Limits (optional)</label><input id="xlim" placeholder="minimum, maximum"></div>
+<label class="field check"><input id="plot-x-plain-ticks" type="checkbox"> Plain number labels</label>
+<label class="field check"><input id="plot-x-data-ticks" type="checkbox"> Ticks at plotted values</label>
+</div></fieldset>
+<fieldset class="settings-group"><legend>Y axis</legend><div class="fields stack">
+<div class="field"><label for="plot-yscale">Scale</label><select id="plot-yscale"><option value="linear">Linear</option><option value="log">Logarithmic</option></select></div>
+<div class="field"><label for="plot-ylabel">Label</label><input id="plot-ylabel"></div>
+<div class="field"><label for="ylim">Limits (optional)</label><input id="ylim" placeholder="minimum, maximum"></div>
+<label class="field check"><input id="plot-y-plain-ticks" type="checkbox"> Plain number labels</label>
+<label class="field check"><input id="plot-y-data-ticks" type="checkbox"> Ticks at plotted values</label>
+</div></fieldset>
+<fieldset class="settings-group"><legend>Legend</legend><div class="fields stack">
 <div class="field"><label for="legend-cols">Legend columns</label><input id="legend-cols" type="number" min="1" value="1"></div>
 <div class="field"><label for="legend-loc">Legend location</label><select id="legend-loc"><option>best</option><option>upper right</option><option>upper left</option><option>lower right</option><option>lower left</option></select></div>
 <div class="field"><label for="legend-style">Legend labels</label><select id="legend-style"><option value="compact">Compact automatic</option><option value="full">Full labels</option><option value="custom">Custom abbreviations</option></select></div>
-<div class="field"><label for="plot-xscale">X scale</label><select id="plot-xscale"><option value="linear">Linear</option><option value="log">Logarithmic</option></select></div>
-<div class="field"><label for="plot-yscale">Y scale</label><select id="plot-yscale"><option value="linear">Linear</option><option value="log">Logarithmic</option></select></div>
-<div class="field"><label for="plot-xlabel">X label</label><input id="plot-xlabel"></div>
-<div class="field"><label for="plot-ylabel">Y label</label><input id="plot-ylabel"></div>
-<div class="field"><label>Automatic labels</label><button id="plot-labels-default" type="button">Use default labels</button></div>
-<div class="field"><label for="xlim">X limits (optional)</label><input id="xlim" placeholder="minimum, maximum"></div>
-<div class="field"><label for="ylim">Y limits (optional)</label><input id="ylim" placeholder="minimum, maximum"></div>
-</div><div id="legend-aliases" class="fields hidden"></div></details>
+<label class="field check"><input id="legend-split" type="checkbox"> Separate color and gradient keys</label>
+</div><div id="legend-aliases" class="fields stack hidden"></div></fieldset>
+<fieldset class="settings-group"><legend>Fit</legend><div class="fields stack">
+<div class="field"><label for="plot-fit-model">Model</label><select id="plot-fit-model"><option value="none">None</option><option value="linear">Linear</option><option value="power">Power law</option></select></div>
+<div class="field"><label for="plot-fit-group">Group fits by</label><select id="plot-fit-group" disabled><option value="none">None</option><option value="color">Color</option><option value="gradient">Gradient</option></select></div>
+<div class="field"><label for="plot-fit-range">Fit X range (optional)</label><input id="plot-fit-range" placeholder="minimum, maximum" disabled><small>Uses X values shared by all series.</small></div>
+</div></fieldset>
+</div><button id="plot-labels-default" type="button">Use default axis labels</button></details>
 <div class="plot-output"><div class="plot-preview"><img id="plot-preview-image" class="hidden" alt="Plot preview"><p id="plot-preview-placeholder" class="muted">Choose plot settings to generate a preview.</p></div>
-<div class="plot-output-actions"><button id="plot-preview-update" type="button">Update preview</button><button class="primary" id="plot-button" type="submit">Export PDF</button><a id="plot-open-pdf" class="button hidden" target="_blank" rel="noopener">Open PDF</a><p id="plot-preview-status" class="muted" role="status"></p></div></div>
+<div class="plot-output-actions"><button id="plot-preview-update" type="button">Update preview</button><button class="primary" id="plot-button" type="submit">Export PDF</button><button id="plot-code-button" type="button" disabled>Export code</button><a id="plot-open-pdf" class="button hidden" target="_blank" rel="noopener">Open PDF</a><p id="plot-preview-status" class="muted" role="status"></p></div></div>
 <div class="plot-presets"><h2>Plot presets</h2><div class="inline-fields wrap"><input id="plot-preset-name" aria-label="Preset name" placeholder="Preset name" maxlength="120"><button id="plot-preset-new" type="button">Save as new</button><button id="plot-preset-update" type="button" disabled>Update preset</button></div><p id="plot-preset-status" class="muted" role="status"></p><div id="plot-presets-list"></div></div>
 </div><div id="animate-panel" role="tabpanel" aria-labelledby="animate-tab" hidden>
 <p id="animate-status" class="muted" role="status"></p>
