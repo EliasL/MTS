@@ -32,6 +32,9 @@ Submission acceptance, process exit and scientific completion describe different
 events. An accepted job may still be waiting in the queue. A successful process
 exit can mean either that a simulation finished or that it was already complete.
 The simulator's termination summary identifies the scientific stopping reason.
+Its `preconditioner` record reports cumulative stiffness preparation and
+exact-tangent L-BFGS stall recovery counts. The counts also persist in new
+checkpoints.
 
 ## 2. Files and identities
 
